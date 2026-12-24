@@ -1,10 +1,11 @@
 """Measure market settings for the simulator from real trades.
 
 Everything is expressed in units where the typical spread is 1, so half a spread is 0.5.
-Only training coins and days before July 2026 are read.
+Only days before July 2026 are read, and held-out coins only for the exam, with a reason.
 """
 
 import json
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 
@@ -127,11 +128,11 @@ def _push(fits: list[tuple[float, float, float]], losses: list[float]) -> float:
     return round(float(np.clip(np.mean(losses) - np.average(beyond + size, weights=rate), 0, 3)), 4)
 
 
-def measure(coin: str) -> dict | None:
+def measure(coin: str, reason: str | None = None) -> dict | None:
     rows, jumps, losses = [], [], []
     for when in DAYS:
         try:
-            day = load_day(coin, when, "tardis")
+            day = load_day(coin, when, "tardis", reason)
         except FileNotFoundError:
             continue
         if day.usable and (row := coin_day(day)):
@@ -143,11 +144,14 @@ def measure(coin: str) -> dict | None:
     return market(rows) | {"push": _push(jumps, losses), "pickoffs": jumps}
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # python -m skew.calibrate [reason for opening the held-out coins]
+    reason = sys.argv[1] if len(sys.argv) > 1 else None
+    names = _config("coins")["held_out"] if reason else coins()
     with ProcessPoolExecutor(5) as pool:
-        found = dict(zip(coins(), pool.map(measure, coins())))
+        found = dict(zip(names, pool.map(measure, names, [reason] * len(names))))
     kept = {c: m for c, m in found.items() if m}
-    (CONFIGS / "markets_train.json").write_text(json.dumps(kept, separators=(",", ":")) + "\n")
+    out = CONFIGS / ("markets_heldout.json" if reason else "markets_train.json")
+    out.write_text(json.dumps(kept, separators=(",", ":")) + "\n")
     print(len(kept), "coins kept; too thin:", sorted(set(found) - set(kept)))
     for name in ("impact", "one_sided", "persist", "drift", "vol", "push"):
         print(f"{name:10}", np.quantile([m[name] for m in kept.values()], [0.05, 0.5, 0.95]).round(3))

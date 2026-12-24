@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from skew import exam
-from skew.agent import Agent
+from skew.agent import Agent, save
 from skew.data import check_access
 
 KINDS = [f"k{i}" for i in range(8)]
@@ -104,3 +104,24 @@ def test_makers_meet_identical_games():
     assert torch.equal(scores["a"]["static"].total, scores["b"]["static"].total)
     assert torch.equal(scores["a"]["match"].coin, scores["b"]["match"].coin)
     assert len(scores["a"]["match"].coin.unique()) > 30
+
+
+def test_a_small_rehearsal_runs_end_to_end(tmp_path):
+    for kind in ("base", "final"):
+        for s in (1, 2):
+            save(Agent(seed=s), tmp_path / f"{kind}_{s}.pt")
+    small = exam.Sizes(games=60, searches=(("rule", 1),), victims=1, rounds=1, episodes=1)
+    out = exam.sit(tmp_path, ("static", "match", "shy"), exam.MARKETS, seed=1, sizes=small, workers=2)
+    assert set(out["main"]["scores"]) >= {
+        "final_1",
+        "final_2",
+        "base_1",
+        "rule_0",
+        "glft_0",
+        "as_0",
+        "fixed_0",
+    }
+    assert set(out["main"]["scores"]["final_1"]) == {"static", "match", "shy"}
+    assert len(out["main"]["verdict"]["lead_by_seed"]) == 2
+    assert [a["victim"] for a in out["attack"]["searches"]] == ["final_1", "rule"]
+    json.dumps(out)

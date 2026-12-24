@@ -87,7 +87,7 @@ def test_pickoffs_see_a_fast_jump():
 def test_no_held_out_coin_is_read(monkeypatch, tmp_path):
     seen = []
 
-    def fake(coin, when, source):
+    def fake(coin, when, source, reason):
         seen.append((coin, when))
         raise FileNotFoundError
 
