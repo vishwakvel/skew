@@ -116,3 +116,25 @@ def test_real_cash_matches_the_score():
             total = total + m.step(maker(m.view()))
     gap = m.realised() - total
     assert abs(gap.mean()) < 3.5 * gap.std() / n**0.5
+
+
+def test_population_keeps_the_most_harmful():
+    p = train.Population(torch.Generator().manual_seed(0), size=8)
+    p.harm, p.met = torch.arange(8.0), torch.ones(8)
+    worst = p.rows[[7, 6]].clone()
+    p.evolve()
+    assert torch.equal(p.rows[:2], worst)
+    assert not (p.rows[2:, None] == worst).all(-1).any() and p.met.sum() == 0
+
+
+def test_attack_training_seats_attackers_and_starts_from_a_saved_agent(monkeypatch, tmp_path):
+    seated, real = [], Market.seat_guest
+    monkeypatch.setattr(
+        Market, "seat_guest", lambda m, g, w: (seated.append(w.float().mean().item()), real(m, g, w))
+    )
+    monkeypatch.setattr(train, "check", lambda *_: 1.0)
+    first = train.train(Plan(seed=1, **SMALL), tmp_path / "first.pt")
+    plan = Plan(seed=2, attack_share=0.5, begin=str(tmp_path / "first.pt"), **(SMALL | {"critic_first": 6}))
+    second = train.train(plan, tmp_path / "second.pt")
+    assert seated == [0.5] * 6
+    assert torch.equal(first.out.weight, second.out.weight)  # only the critic has learned so far

@@ -141,6 +141,7 @@ def tune(
     pop: int = 40,
     max_rounds: int = 12,
     updates: int = 10,
+    stop_early: bool = True,
 ) -> Tuned:
     """Cross-entropy search from a random point near `start`.
 
@@ -168,7 +169,7 @@ def tune(
         level = done > 1 and now - best < 0.01 * abs(best)
         if now > best:
             best, best_centre = now, now_centre
-        if level:
+        if level and stop_early:
             break
     result = score(best_centre[None], final).double()
     error = result.std().item() / result.numel() ** 0.5 if result.numel() > 1 else 0.0

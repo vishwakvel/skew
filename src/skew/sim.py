@@ -57,6 +57,8 @@ class Market:
         self.last_trade = self.last_move = self.last_jump = self.impact_seen = zero
         self.move_seen, self.jump_seen = zero + 1.5, zero + 0.1
         self.cash = self.mid = self.charges = self.logp = self.picked = zero
+        self.guest = None
+        self.guest_seat = torch.zeros(games, dtype=torch.bool)
 
     # --- setting up ---
 
@@ -73,7 +75,7 @@ class Market:
         jumps = [torch.tensor(c["pickoffs"]) for c in coins]
         counts = torch.tensor([len(j) for j in jumps])
         starts = counts.cumsum(0) - counts
-        which = (self.rand() * len(coins)).long()
+        self.coin = which = (self.rand() * len(coins)).long()
         shake = 1 + jitter * (2 * self.rand(5) - 1)
         self.impact, one_sided, persist, self.drift, self.vol, self.push = (table[which]).unbind(1)
         self.impact, self.drift, self.vol = (
@@ -118,6 +120,15 @@ class Market:
                 rival.settings = rival_rule
             self.rivals.append((kind == i, rival))
 
+    def seat_guest(self, maker: Callable[[View], Quote], where: Tensor) -> None:
+        """Give slot 1 to any maker in some games. Call this before the first step. A guest cannot
+        switch off, and like all rivals it is never picked off."""
+        self.guest, self.guest_seat = maker, where
+        first = torch.zeros_like(self.present[:, 1:])
+        first[:, 0] = where
+        self.rivals = [(seats & ~first, rival) for seats, rival in self.rivals]
+        self.present = torch.cat([self.present[:, :1], self.present[:, 1:] | first], 1)
+
     # --- playing ---
 
     def view(self, slot: int | slice = 0) -> View:
@@ -149,6 +160,10 @@ class Market:
         view, quotes = self.view(slice(1, None)), torch.full((self.games, DEALERS - 1, 2), 4.0)
         for seats, rival in self.rivals:
             quotes = torch.where(seats[..., None], rival.quote(view), quotes)
+        if self.guest is not None:
+            q = self.guest(self.view(1))
+            guest = torch.where(self.guest_seat[:, None], torch.stack([q.ask, q.bid], 1), quotes[:, 0])
+            quotes = torch.cat([guest[:, None], quotes[:, 1:]], 1)
         return quotes.clamp(-0.3, 4)
 
     def _decide(self, logit: Tensor, possible: Tensor | bool = True) -> Tensor:
@@ -202,6 +217,14 @@ class Market:
             - HEDGE_COST * hedged
         )
         self.charges = self.charges + self.charge * y**2
+        # what each rival expects to make, without the inventory charge
+        theirs, held = p[:, 1:], inv[:, 1:]
+        self.rival_reward = (
+            (theirs * (quotes[:, 1:] - self.impact[:, None, None])).sum(2)
+            + (self.impact * (total[:, 0] - total[:, 1]))[:, None] * held
+            + drift[:, None] * (held - theirs[..., 0] + theirs[..., 1])
+            - HEDGE_COST * cut
+        ) * self.present[:, 1:]
 
         flat = p.transpose(1, 2).reshape(self.games, 2 * DEALERS)  # all asks, then all bids
         pick = (self.rand(1) >= flat.cumsum(1)).sum(1)

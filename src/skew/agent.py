@@ -4,7 +4,6 @@ Memory reads the market only. The network then answers for every inventory level
 current one is looked up, so recorded markets can later be scored at all levels in one pass.
 """
 
-from collections.abc import Callable
 from pathlib import Path
 
 import torch
@@ -63,16 +62,22 @@ class Agent(nn.Module):
         table = self.start + self.scale * self.out(y).view(len(x), LEVELS, ACTIONS)
         return table, state, y
 
-    def maker(self) -> Callable[[View], Quote]:
+    def maker(self) -> "Player":
         """A fresh player with empty memory."""
-        state = None
+        return Player(self)
 
-        def quote(v: View) -> Quote:
-            nonlocal state
-            table, state, _ = self(market_inputs(v), state)
-            return at_inventory(table, v.inv)
 
-        return quote
+class Player:
+    def __init__(self, agent: Agent):
+        self.agent, self.state = agent, None
+
+    def __call__(self, v: View) -> Quote:
+        table, self.state, _ = self.agent(market_inputs(v), self.state)
+        return at_inventory(table, v.inv)
+
+    def detach(self) -> None:
+        if self.state is not None:
+            self.state = self.state.detach()
 
 
 def at_inventory(table: Tensor, inv: Tensor) -> Quote:

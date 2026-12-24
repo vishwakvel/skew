@@ -20,7 +20,8 @@ from pathlib import Path
 import torch
 from torch import Tensor, nn
 
-from skew.agent import Agent, at_inventory, market_inputs, save
+from skew.agent import Agent, at_inventory, load, market_inputs, save
+from skew.baselines import SPECS, tuned_rule
 from skew.data import CONFIGS
 from skew.rivals import RIVALS, TRAINING
 from skew.sim import DEALERS, Market, play
@@ -29,6 +30,8 @@ from skew.views import CAP
 REWARD_UNIT = 0.3  # keeps rewards near size 1
 KINDS = sorted(c.__name__ for c in RIVALS.values())
 MAX_ROLLBACKS = 3
+ATTACK_WIDTH = 1.5 * SPECS["rule"].width  # attackers look further afield than makers do
+EVOLVE_EVERY = 8  # episodes
 
 
 class Diverged(RuntimeError):
@@ -51,6 +54,8 @@ class Plan:
     memory: bool = True
     hidden: bool = True
     rivals: tuple[str, ...] = TRAINING
+    attack_share: float = 0.0  # share of games that include an attacker
+    begin: str | None = None  # carry on from this saved agent
 
 
 @dataclass
@@ -62,6 +67,42 @@ class Rollout:
     facts: Tensor  # [step + 1, game, fact]
     features: Tensor
     state: Tensor | None
+
+
+class Population:
+    """Attackers that evolve during training. Each is a row of settings for the tuned rule."""
+
+    def __init__(self, gen: torch.Generator, size: int = 48):
+        self.gen, self.size = gen, size
+        self.start, self.width = SPECS["rule"].start, ATTACK_WIDTH
+        self.rows = self._fresh(size)
+        self._forget()
+
+    def _fresh(self, n: int) -> Tensor:
+        return self.start + self.width * torch.randn(n, len(self.start), generator=self.gen)
+
+    def _forget(self) -> None:
+        self.harm, self.met = torch.zeros(self.size), torch.zeros(self.size)
+
+    def join(self, m: Market, share: float) -> None:
+        where = torch.arange(m.games) < round(share * m.games)
+        self.who = torch.randint(self.size, (m.games,), generator=self.gen)
+        m.seat_guest(tuned_rule(self.rows[self.who]), where)
+
+    def record(self, m: Market, score: Tensor) -> None:
+        who = self.who[m.guest_seat]
+        self.harm.index_add_(0, who, -score[m.guest_seat])
+        self.met.index_add_(0, who, torch.ones(len(who)))
+
+    def evolve(self) -> None:
+        """The most harmful quarter stays, half are changed copies of it, a quarter are new."""
+        q = self.size // 4
+        harm = torch.where(self.met > 0, self.harm / self.met.clamp(min=1), -torch.inf)
+        top = self.rows[harm.topk(q).indices]
+        parents = top[torch.randint(q, (2 * q,), generator=self.gen)]
+        changed = parents + 0.3 * self.width * torch.randn(parents.shape, generator=self.gen)
+        self.rows = torch.cat([top, changed, self._fresh(self.size - 3 * q)])
+        self._forget()
 
 
 def rival_rule() -> Tensor:
@@ -90,10 +131,13 @@ def facts(m: Market) -> Tensor:
     for seat, rival in m.rivals:
         seats[:, KINDS.index(type(rival).__name__)] = (seat & m.present[:, 1:]).sum(1).float()
     own = 2 * (v.mine.clamp(max=2) - 0.7)
-    return torch.cat([market_inputs(v), torch.stack(one, 1), own, *rivals, seats, lasting_facts(m)], 1)
+    return torch.cat(
+        [market_inputs(v), torch.stack(one, 1), own, *rivals, seats, m.guest_seat[:, None], lasting_facts(m)],
+        1,
+    )
 
 
-FACTS = 16 + 17 + 2 + 4 * (DEALERS - 1) + len(KINDS) + 5
+FACTS = 16 + 17 + 2 + 4 * (DEALERS - 1) + len(KINDS) + 1 + 5
 
 
 def rollout(agent, critic, m: Market, state, plan: Plan, gen: torch.Generator) -> Rollout:
@@ -148,8 +192,15 @@ def objective(r: Rollout, plan: Plan, adv: Tensor | None = None) -> Tensor:
     return total.mean()
 
 
-def _teach(critic, opt, r: Rollout, target: Tensor, batches: int, gen) -> None:
-    x, y = r.facts[:-1].flatten(0, 1), target.flatten()
+def new_critic(seed: int) -> nn.Sequential:
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        layers = [nn.Linear(FACTS, 160), nn.Tanh(), nn.Linear(160, 160), nn.Tanh(), nn.Linear(160, 1)]
+        return nn.Sequential(*layers)
+
+
+def teach(critic, opt, seen: Tensor, target: Tensor, batches: int, gen) -> None:
+    x, y = seen.flatten(0, 1), target.flatten()
     for ix in torch.randperm(len(y), generator=gen).chunk(batches):
         loss = ((critic(x[ix])[:, 0] - y[ix]) ** 2).mean()
         opt.zero_grad()
@@ -166,12 +217,12 @@ def check(agent: Agent, plan: Plan, rule: Tensor) -> float:
 def train(plan: Plan, path: Path) -> Agent:
     """Train one agent and save the version that scored best against training rivals."""
     gen, rule = torch.Generator().manual_seed(plan.seed), rival_rule()
-    agent = Agent(plan.seed, plan.memory, plan.hidden)
+    agent = load(Path(plan.begin)).train() if plan.begin else Agent(plan.seed, plan.memory, plan.hidden)
+    attackers = Population(gen) if plan.attack_share else None
+    critic = new_critic(plan.seed)
     with torch.random.fork_rng():
         torch.manual_seed(plan.seed)
-        layers = [nn.Linear(FACTS, 160), nn.Tanh(), nn.Linear(160, 160), nn.Tanh(), nn.Linear(160, 1)]
-        critic = nn.Sequential(*layers)
-        guess = nn.Linear(agent.out.in_features, 5) if plan.hidden else None
+        guess = nn.Linear(agent.out.in_features, 5) if agent.config["hidden"] else None
     params = [*agent.parameters(), *(guess.parameters() if guess else [])]
     slow = 1.0  # shrinks after a collapse
     new_opt = lambda: torch.optim.Adam(params, plan.lr, betas=(0.9, 0.99))
@@ -191,11 +242,14 @@ def train(plan: Plan, path: Path) -> Agent:
         for group in opt.param_groups:
             group["lr"] = slow * plan.lr * max(0.05, 1 - i / plan.episodes)
         m = Market(plan.games, plan.rivals, seed=(plan.seed + 1) * 10_000_019 + i, rival_rule=rule)
-        state, hidden = None, lasting_facts(m)
+        state, hidden, earned = None, lasting_facts(m), torch.zeros(plan.games)
+        if attackers:
+            attackers.join(m, plan.attack_share)
         for _ in range(plan.steps // plan.chunk):
             r = rollout(agent, critic, m, state, plan, gen)
             adv = advantages(r.rewards.detach(), r.values, plan.discount, plan.smooth)
-            _teach(critic, critic_opt, r, adv + r.values[:-1], 8 if i < plan.critic_first else 4, gen)
+            batches = 8 if i < plan.critic_first else 4
+            teach(critic, critic_opt, r.facts[:-1], adv + r.values[:-1], batches, gen)
             if i >= plan.critic_first:
                 loss = -objective(r, plan, adv)
                 if guess:
@@ -204,8 +258,13 @@ def train(plan: Plan, path: Path) -> Agent:
                 loss.backward()
                 nn.utils.clip_grad_norm_(params, 0.5)
                 opt.step()
+            earned += r.rewards.detach().sum(0)
             m.detach()
             state = None if r.state is None else r.state.detach()
+        if attackers:
+            attackers.record(m, earned)
+            if (i + 1) % EVOLVE_EVERY == 0:
+                attackers.evolve()
         if (i + 1) % every == 0:
             score = check(agent, plan, rule)
             note(episode=i + 1, minutes=round((time.monotonic() - began) / 60, 1), score=round(score, 2))
