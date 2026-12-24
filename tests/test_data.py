@@ -195,7 +195,10 @@ def test_parse_live_empty_side_counts_as_empty():
 
 @pytest.mark.parametrize(
     "raw",
-    ['{"channel":"bbo","data":{"coin":"ADA","time":1}}', '{"channel":"bbo","data":{"coin":"ADA","time":1,"bbo":[null]}}'],
+    [
+        '{"channel":"bbo","data":{"coin":"ADA","time":1}}',
+        '{"channel":"bbo","data":{"coin":"ADA","time":1,"bbo":[null]}}',
+    ],
 )
 def test_parse_live_stops_on_a_changed_format(raw):
     with pytest.raises((KeyError, ValueError)):
@@ -247,8 +250,10 @@ def test_load_live_day_reports_what_is_missing(tmp_path):
 def test_logged_gaps_reach_the_loader(tmp_path):
     record_day(tmp_path)
     us = NOON // 1000
-    rows = [{"start": us + 1, "end": us + 9, "why": "disconnect"},
-            {"start": us + 2, "end": us + 5, "why": "trades refused", "coin": "BTC"}]
+    rows = [
+        {"start": us + 1, "end": us + 9, "why": "disconnect"},
+        {"start": us + 2, "end": us + 5, "why": "trades refused", "coin": "BTC"},
+    ]
     (tmp_path / "data/live/gaps.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     d = load_day("ADA", date(2026, 12, 24), "live", root=tmp_path)
     assert (us + 1, us + 9) in d.gaps and (us + 2, us + 5) not in d.gaps

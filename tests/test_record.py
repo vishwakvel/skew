@@ -98,9 +98,7 @@ def run_against(tmp_path, script, seconds=1.0, skip=(), skip_from=1, **kw):
             stop = asyncio.Event()
             asyncio.get_running_loop().call_later(seconds, stop.set)
             kw.setdefault("free_gb", lambda: 100)
-            await record(
-                ["ADA"], tmp_path, url=f"ws://127.0.0.1:{port}", stop=stop, retry_s=0.05, **kw
-            )
+            await record(["ADA"], tmp_path, url=f"ws://127.0.0.1:{port}", stop=stop, retry_s=0.05, **kw)
 
     asyncio.run(main())
     saved = [x.split(" ", 1)[1] for d in sorted(tmp_path.glob("2*")) for x in read_lines(d)]
@@ -193,8 +191,13 @@ def test_everything_refused_stops_even_though_silence_comes_first(tmp_path):
 
 @pytest.mark.parametrize(
     "bad",
-    ["not json", '{"no":"channel"}', "[1]", '{"channel":"activeAssetCtx","data":{}}',
-     '{"channel":"subscriptionResponse","data":{}}'],
+    [
+        "not json",
+        '{"no":"channel"}',
+        "[1]",
+        '{"channel":"activeAssetCtx","data":{}}',
+        '{"channel":"subscriptionResponse","data":{}}',
+    ],
 )
 def test_odd_messages_are_kept_and_recording_goes_on(tmp_path, bad):
     async def script(ws, n):

@@ -55,9 +55,7 @@ def test_exact_value_matches_simulation(eq):
         p += arrivals(us.bid[i, j], rival.bid[j, i], q < CAP, r < CAP)
         u = rng.random(games)
         edges = np.cumsum(p, 0)
-        sell, r_sell, buy, r_buy = (
-            (u < edges[k]) & (u >= (edges[k - 1] if k else 0)) for k in range(4)
-        )
+        sell, r_sell, buy, r_buy = ((u < edges[k]) & (u >= (edges[k - 1] if k else 0)) for k in range(4))
         q2, r2 = q - sell + buy, r - r_sell + r_buy
         move = IMPACT * ((sell | r_sell) * 1 - (buy | r_buy) * 1)
         cash = sell * us.ask[i, j] + buy * us.bid[i, j]

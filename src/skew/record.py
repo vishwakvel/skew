@@ -93,7 +93,7 @@ def _read_file(path: Path) -> Iterator[str]:
             for line in f:
                 if line.endswith(b"\n"):
                     yield line[:-1].decode()
-        except (EOFError, zlib.error, gzip.BadGzipFile):
+        except EOFError, zlib.error, gzip.BadGzipFile:
             log.warning("%s ends early", path)
 
 
@@ -179,7 +179,7 @@ class _Recorder:
                 self.waiting.discard(sub)
                 self._found(sub, recv)
                 return
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             log.error("unreadable message: %.300r", raw)
             self.writer.write(recv, json.dumps({"channel": "unreadable", "raw": str(raw)}))
             return

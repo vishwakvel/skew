@@ -9,7 +9,6 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import date
 
 import numpy as np
-import polars as pl
 
 from skew.data import CONFIGS, Day, _config, load_day
 
@@ -121,4 +120,9 @@ if __name__ == "__main__":
     for name in ("impact", "one_sided", "persist", "drift", "vol"):
         print(f"{name:10}", np.quantile([m[name] for m in kept.values()], [0.05, 0.5, 0.95]).round(3))
     jumps = np.array([j for m in kept.values() for j in m["pickoffs"]])
-    print("pick-offs ", len(jumps), "chance, size", np.quantile(jumps, [0.1, 0.5, 0.9], axis=0).round(3).tolist())
+    print(
+        "pick-offs ",
+        len(jumps),
+        "chance, size",
+        np.quantile(jumps, [0.1, 0.5, 0.9], axis=0).round(3).tolist(),
+    )
