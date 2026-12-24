@@ -68,27 +68,31 @@ class Market:
 
     def _draw_settings(self, markets: Path, skill: float | None, jitter: float) -> None:
         coins = list(json.loads(markets.read_text()).values())
-        names = ("impact", "one_sided", "persist", "drift", "vol")
+        names = ("impact", "one_sided", "persist", "drift", "vol", "push")
         table = torch.tensor([[c[k] for k in names] for c in coins])
         jumps = [torch.tensor(c["pickoffs"]) for c in coins]
         counts = torch.tensor([len(j) for j in jumps])
         starts = counts.cumsum(0) - counts
         which = (self.rand() * len(coins)).long()
         shake = 1 + jitter * (2 * self.rand(5) - 1)
-        self.impact, one_sided, persist, self.drift, self.vol = (table[which]).unbind(1)
+        self.impact, one_sided, persist, self.drift, self.vol, self.push = (table[which]).unbind(1)
         self.impact, self.drift, self.vol = (
             x * shake[:, k] for k, x in ((0, self.impact), (3, self.drift), (4, self.vol))
         )
         self.one_sided = (one_sided * shake[:, 1]).clamp(max=0.9)
         self.persist = 1 - (1 - persist) * shake[:, 2]
         row = starts[which] + (self.rand() * counts[which]).long()
-        chance, self.jump_size = torch.cat(jumps)[row].unbind(1)
+        chance, self.jump_start, self.jump_size = torch.cat(jumps)[row].unbind(1)
         u = self.rand()
         self.jump_chance = chance * (u**3 if skill is None else skill)
         # Public trades cannot reveal these, so they are drawn from wide ranges.
         self.arrive = 0.5 + 0.4 * self.rand()
         self.picky = 4 + 8 * self.rand()
         self.leave = torch.exp(-self.picky * (0.9 + 0.6 * self.rand()))
+        # measured price moves include jumps, so the noise is what they leave over
+        a, b = self.jump_start + self.push, self.jump_size
+        jumpy = 2 * self.jump_chance * (a**2 + 2 * a * b + 2 * b**2)
+        self.noise = (self.vol**2 - jumpy).clamp(min=0.04).sqrt()
         self.charge = 0.003 + 0.004 * self.vol**2 / 2.7
         self.informed = torch.where(self.rand() < 0.5, 1.0, -1.0)  # +1: buyers know it will rise
 
@@ -199,7 +203,7 @@ class Market:
         self.charges = self.charges + self.charge * y**2
 
         flat = p.transpose(1, 2).reshape(self.games, 2 * DEALERS)  # all asks, then all bids
-        pick = (self.rand(1) > flat.cumsum(1)).sum(1)
+        pick = (self.rand(1) >= flat.cumsum(1)).sum(1)
         chances = torch.cat([flat, 1 - flat.sum(1, keepdim=True)], 1)
         self.logp = self.logp + chances.gather(1, pick[:, None])[:, 0].clamp(min=1e-6).log()
         hit = one_hot(pick, 2 * DEALERS + 1)[:, :-1].to(inv.dtype).view(self.games, 2, DEALERS)
@@ -208,24 +212,28 @@ class Market:
         trade = (sold - bought).sum(1)
         own = sold[:, 0] - bought[:, 0]
         self.cash = self.cash + own * self.mid + sold[:, 0] * ours[:, 0] + bought[:, 0] * ours[:, 1]
-        noise = self.vol * self._repeat(torch.randn(self.games // self.copies, generator=self.gen))
+        noise = self.noise * self._repeat(torch.randn(self.games // self.copies, generator=self.gen))
         before_jump = self.impact * trade + drift + noise
         self.mid = self.mid + before_jump
 
-        # Jumps happen whatever we quote; we are picked off when one lands past a live quote.
-        depth = ours.clamp(min=0)
+        # Jumps happen whatever we quote. We are picked off when the opposite price lands past a live
+        # quote; the mid is then `push` further still. Both sizes below are smooth in our quote.
+        depth = torch.maximum(ours, self.jump_start[:, None])
         room = torch.stack([inv[:, 0] > -CAP, inv[:, 0] < CAP], 1) & ~off
-        caught = self.jump_chance[:, None] * torch.exp(-depth / self.jump_size[:, None]) * room
-        reward = reward + (caught * (ours - depth - self.jump_size[:, None])).sum(1)
+        reach = torch.exp(-(depth - self.jump_start[:, None]) / self.jump_size[:, None]) * room
+        lost = depth + (self.jump_size + self.push)[:, None] - ours
+        reward = reward - self.jump_chance * (reach * lost).sum(1)
         v = self.rand()
         up, down = v < self.jump_chance, (v >= self.jump_chance) & (v < 2 * self.jump_chance)
-        size = -self.jump_size * torch.log1p(-self.rand())
-        picked_up = up & (size > depth[:, 0]) & room[:, 0]
-        picked_down = down & (size > depth[:, 1]) & room[:, 1]
-        chance = torch.where(
-            picked_up, caught[:, 0], torch.where(picked_down, caught[:, 1], 1 - caught.sum(1))
-        )
-        self.logp = self.logp + chance.clamp(min=1e-6).log()
+        side = torch.where(up, 0, 1)[:, None]
+        r, d = reach.gather(1, side)[:, 0], depth.gather(1, side)[:, 0]
+        hit_us, u = self.rand() < r, self.rand()
+        beyond = d - self.jump_size * torch.log1p(-u)
+        short = self.jump_start - self.jump_size * torch.log1p(-u * (1 - r))
+        size = torch.where(hit_us, beyond, short) + self.push
+        chance = torch.where(hit_us, r, 1 - r).clamp(min=1e-6).log()
+        self.logp = self.logp + torch.where(up | down, chance, 0.0)
+        picked_up, picked_down = up & hit_us, down & hit_us
         self.picked = picked_up.to(inv.dtype) - picked_down.to(inv.dtype)
         self.cash = self.cash + self.picked * self.mid + picked_up * ours[:, 0] + picked_down * ours[:, 1]
         jump = size * (up.to(inv.dtype) - down.to(inv.dtype))

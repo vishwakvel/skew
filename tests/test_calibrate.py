@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 from skew import calibrate
-from skew.calibrate import coin_day, market, pickoffs
+from skew.calibrate import STEP, coin_day, market, pickoffs
 from skew.data import Day
 
 SEC = 1_000_000
@@ -35,13 +35,13 @@ def made_up_market(n=200_000, seed=0):
 
 
 def test_recovers_known_settings():
-    # `vol` is the size of a whole one-trade move, so it includes impact and drift
+    # one step is 0.6 trades, so waves, drift and noise are smaller per step
     got = market([coin_day(made_up_market(seed=s)) for s in range(5)])
     assert got["impact"] == pytest.approx(TRUE["impact"], rel=0.15)
     assert got["one_sided"] == pytest.approx(TRUE["one_sided"], rel=0.15)
-    assert 1 - got["persist"] == pytest.approx(0.05, rel=0.4)
-    assert got["drift"] == pytest.approx(TRUE["drift"], abs=0.01)
-    assert got["vol"] == pytest.approx(TRUE["vol"], rel=0.15)
+    assert got["persist"] == pytest.approx(TRUE["persist"] ** STEP, abs=0.012)
+    assert got["drift"] == pytest.approx(TRUE["drift"] * STEP, abs=0.006)
+    assert got["vol"] == pytest.approx(TRUE["vol"] * STEP**0.5, rel=0.05)
 
 
 def test_mid_is_taken_before_the_trade():
@@ -68,7 +68,8 @@ def test_trades_at_the_same_moment_count_once():
 def test_pickoffs_zero_when_the_book_never_moves():
     n = 3000
     d = day(np.arange(1, n + 1) * SEC, np.ones(n), np.full(n, 100.0))
-    assert all(chance == 0 for chance, _ in pickoffs(d))
+    fits, losses = pickoffs(d)
+    assert all(chance == 0 for chance, _, _ in fits) and not losses
 
 
 def test_pickoffs_see_a_fast_jump():
@@ -78,8 +79,9 @@ def test_pickoffs_see_a_fast_jump():
     mid = 100 + 2.0 * (np.arange(n) // 10)
     # quotes change halfway between trades, so the jump lands after the old quote was set
     d = day(times, np.ones(n), mid, quote_times=times - SEC // 2)
-    chance, size = pickoffs(d)[0]
-    assert chance * np.exp(-0.5 / size) == pytest.approx(0.05, abs=0.01)  # 1 in 10, one side of two
+    chance, start, size = pickoffs(d)[0][0]
+    rate = chance * np.exp(-max(0.5 - start, 0) / size)
+    assert rate == pytest.approx(0.1 / 2 * STEP, abs=0.003)  # 1 trade in 10, one side of two
 
 
 def test_no_held_out_coin_is_read(monkeypatch, tmp_path):

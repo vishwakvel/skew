@@ -15,7 +15,7 @@ import torch
 from torch import Tensor
 
 from skew.data import CONFIGS
-from skew.views import ALWAYS, NEVER, Quote, View
+from skew.views import ALWAYS, Quote, View
 
 Maker = Callable[[View], Quote]
 MOVE_TO_SIGMA = math.sqrt(math.pi / 2)  # average size of a normal move, turned into its sigma
@@ -30,42 +30,45 @@ def _hedge_past(limit: Tensor, v: View) -> Tensor:
     return 10 * (v.inv.abs() - limit)
 
 
+def _off_past(cutoff: Tensor, ask: Tensor, bid: Tensor, hedge: Tensor) -> Quote:
+    """Stop quoting a side once its distance passes the cutoff."""
+    return Quote(ask, bid, hedge, 20 * (ask - cutoff), 20 * (bid - cutoff))
+
+
 def fixed(p: Tensor) -> Maker:
     """The same distance on both sides."""
 
     def quote(v: View) -> Quote:
-        distance, limit = _columns(p.exp(), v)
-        width, never = distance * torch.ones_like(v.inv), torch.full_like(v.inv, NEVER)
-        return Quote(width, width, _hedge_past(limit, v), never, never)
+        distance, limit, cutoff = _columns(p.exp(), v)
+        width = distance * torch.ones_like(v.inv)
+        return _off_past(cutoff, width, width, _hedge_past(limit, v))
 
     return quote
 
 
 def avellaneda_stoikov(p: Tensor) -> Maker:
-    """Avellaneda & Stoikov (2008), with a fixed horizon. Settings are logs, so always positive."""
+    """Avellaneda & Stoikov (2008), with a fixed horizon, plus hedging and a cutoff. Settings are logs, so always positive."""
 
     def quote(v: View) -> Quote:
-        gamma, kappa, horizon, limit = _columns(p.exp(), v)
+        gamma, kappa, horizon, limit, cutoff = _columns(p.exp(), v)
         risk = gamma * (v.move * MOVE_TO_SIGMA) ** 2 * horizon
-        half, never = risk / 2 + torch.log1p(gamma / kappa) / gamma, torch.full_like(v.inv, NEVER)
-        return Quote(half - v.inv * risk, half + v.inv * risk, _hedge_past(limit, v), never, never)
+        half = risk / 2 + torch.log1p(gamma / kappa) / gamma
+        return _off_past(cutoff, half - v.inv * risk, half + v.inv * risk, _hedge_past(limit, v))
 
     return quote
 
 
 def glft(p: Tensor) -> Maker:
-    """Gueant, Lehalle & Fernandez-Tapia (2013), long-horizon approximation."""
+    """Gueant, Lehalle & Fernandez-Tapia (2013), long-horizon approximation, plus hedging and a cutoff."""
 
     def quote(v: View) -> Quote:
-        gamma, kappa, arrive, limit = _columns(p.exp(), v)
+        gamma, kappa, arrive, limit, cutoff = _columns(p.exp(), v)
         sigma = v.move * MOVE_TO_SIGMA
         c1 = torch.log1p(gamma / kappa) / gamma
         growth = (1 + kappa / gamma) * torch.log1p(gamma / kappa)
         c2 = sigma * torch.sqrt(gamma / (2 * kappa * arrive) * torch.exp(growth))
-        never = torch.full_like(v.inv, NEVER)
-        return Quote(
-            c1 - (2 * v.inv - 1) / 2 * c2, c1 + (2 * v.inv + 1) / 2 * c2, _hedge_past(limit, v), never, never
-        )
+        ask, bid = c1 - (2 * v.inv - 1) / 2 * c2, c1 + (2 * v.inv + 1) / 2 * c2
+        return _off_past(cutoff, ask, bid, _hedge_past(limit, v))
 
     return quote
 
@@ -80,7 +83,7 @@ def tuned_rule(p: Tensor) -> Maker:
         width = torch.maximum(follow, c[3] * torch.ones_like(v.inv)) + c[7] * v.impact + c[10] * v.jump_size
         lean = c[4] * v.inv - c[5] * v.flow_slow - c[6] * v.ret_slow
         ask, bid = width[0] - lean, width[1] + lean
-        return Quote(ask, bid, c[9] * (v.inv.abs() - c[8]), 20 * (ask - c[11]), 20 * (bid - c[11]))
+        return _off_past(c[11], ask, bid, c[9] * (v.inv.abs() - c[8]))
 
     return quote
 
@@ -107,9 +110,9 @@ def _logs(*x: float) -> Tensor:
 
 
 SPECS = {
-    "fixed": Spec(fixed, _logs(0.8, 4.0), torch.tensor([0.4, 0.4])),
-    "as": Spec(avellaneda_stoikov, _logs(0.1, 1.5, 0.5, 4.0), torch.tensor([1.0, 0.6, 1.0, 0.4])),
-    "glft": Spec(glft, _logs(0.1, 1.5, 1.0, 4.0), torch.tensor([1.0, 0.6, 1.0, 0.4])),
+    "fixed": Spec(fixed, _logs(0.8, 4.0, 2.0), torch.tensor([0.4, 0.4, 0.5])),
+    "as": Spec(avellaneda_stoikov, _logs(0.1, 1.5, 0.5, 4.0, 2.0), torch.tensor([1.0, 0.6, 1.0, 0.4, 0.5])),
+    "glft": Spec(glft, _logs(0.1, 1.5, 1.0, 4.0, 2.0), torch.tensor([1.0, 0.6, 1.0, 0.4, 0.5])),
     "rule": Spec(
         tuned_rule,
         torch.tensor([0.1, 0.7, 0.1, 0.4, 0.12, 0.3, 0.05, 0.3, 4.0, 2.0, 0.3, 2.5]),

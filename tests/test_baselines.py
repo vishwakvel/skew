@@ -22,7 +22,7 @@ def view(inv=0.0, move=None):
 def test_glft_matches_hand_values():
     gamma, kappa, arrive = 0.1, 1.5, 140.0
     c1, c2 = 0.6453852114, 0.0517172161
-    p = torch.tensor([gamma, kappa, arrive, 5.0]).log()
+    p = torch.tensor([gamma, kappa, arrive, 5.0, 9.0]).log()
     flat, long = glft(p)(view()), glft(p)(view(2.0))
     assert flat.ask.item() == pytest.approx(c1 + c2 / 2, abs=1e-5)
     assert flat.bid.item() == pytest.approx(c1 + c2 / 2, abs=1e-5)
@@ -32,7 +32,7 @@ def test_glft_matches_hand_values():
 
 def test_as_matches_hand_values():
     gamma, kappa, horizon = 0.1, 1.5, 0.5  # sigma^2 = 4, so gamma * sigma^2 * horizon = 0.2
-    p = torch.tensor([gamma, kappa, horizon, 5.0]).log()
+    p = torch.tensor([gamma, kappa, horizon, 5.0, 9.0]).log()
     flat, long = avellaneda_stoikov(p)(view()), avellaneda_stoikov(p)(view(2.0))
     half = 0.1 + 0.6453852114
     assert flat.ask.item() == flat.bid.item() == pytest.approx(half, abs=1e-5)

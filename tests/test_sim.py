@@ -36,7 +36,7 @@ def trending(tmp_path_factory):
     """A market where the informed side moves the price a lot, so every term is large enough to test."""
     path = tmp_path_factory.mktemp("m") / "markets.json"
     coin = {"impact": 0.4, "one_sided": 0.6, "persist": 0.95, "drift": 0.2, "vol": 1.0}
-    path.write_text(json.dumps({"X": coin | {"pickoffs": [[0.2, 1.0]]}}))
+    path.write_text(json.dumps({"X": coin | {"push": 0.6, "pickoffs": [[0.2, 0.0, 1.0], [0.45, 0.7, 0.8]]}}))
     return path
 
 
@@ -144,7 +144,7 @@ def test_pickoff_rate(skill):
     for _ in range(steps):
         m.step(flat(n, ask=0.6, bid=0.6, hedge=ALWAYS))
         picked += m.picked.abs().sum().item()
-    p = 2 * m.jump_chance * torch.exp(-0.6 / m.jump_size)
+    p = 2 * m.jump_chance * torch.exp(-(0.6 - m.jump_start).clamp(min=0) / m.jump_size)
     want, wobble = steps * p.sum().item(), (steps * (p * (1 - p)).sum().item()) ** 0.5
     assert abs(picked - want) <= 3 * wobble + 1e-9
 

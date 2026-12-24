@@ -163,7 +163,7 @@ def self_play(seed: int, minutes: float, games: int = 4096, steps: int = 64) -> 
             reward = reward + p * (quote - d * IMPACT * (q + d)) - p.flip(1) * d * IMPACT * q
             picks.append(p)
         edges = torch.cat(picks, 1).cumsum(1)
-        k = (torch.rand(len(q), 1, generator=gen) > edges).sum(1)
+        k = (torch.rand(len(q), 1, generator=gen) >= edges).sum(1)
         move = torch.tensor([[-1, 0], [0, -1], [1, 0], [0, 1], [0, 0]]).float()
         return reward, q + move[k]
 

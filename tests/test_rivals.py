@@ -173,7 +173,7 @@ def test_edgeworth_creeps_up_then_crashes():
     start = r.level.clone()
     r.learn(view(), NOTHING)
     assert (r.level > start).all()
-    for _ in range(11):
+    for _ in range(10):
         assert (r.war == 0).all()
         r.learn(view(best=0.5), NOTHING)
     assert (r.war > 0).all()

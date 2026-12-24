@@ -366,7 +366,7 @@ class Edgeworth(Rival):
 
     def learn(self, v, profit):
         self.losses = torch.where(beaten(v), self.losses + 1, 0.0)
-        start = (self.losses > 10) & (self.war <= 0)
+        start = (self.losses >= 10) & (self.war <= 0)
         self.war = torch.where(start, 15.0, (self.war - 1).clamp(min=0))
         self.level = torch.where(self.war > 0, self.floor, (self.level + 0.02).clamp(max=1.2))
         self.losses = torch.where(start, 0.0, self.losses)
