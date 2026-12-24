@@ -4,17 +4,15 @@ The simulator is differentiable, so each reward gives an exact gradient for the 
 Random events (who trades, who is picked off) use the score-function method. A critic that sees
 hidden facts judges the future. It exists only here: the agent never sees what it sees.
 
-With `jiggle` above 0, quotes get small random changes and everything after the current step is
-judged through those, so rivals that react suddenly are learned from as well.
-
     python -m skew.train agents/name.pt '{"seed": 1, "episodes": 300}'
 """
 
 import copy
 import json
+import os
 import sys
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
@@ -48,7 +46,6 @@ class Plan:
     discount: float = 0.985
     smooth: float = 0.95
     lr: float = 1.5e-3
-    jiggle: float = 0.0
     critic_first: int = 15  # episodes in which only the critic learns
     checks: int = 20
     memory: bool = True
@@ -62,7 +59,6 @@ class Plan:
 class Rollout:
     rewards: Tensor  # [step, game], with gradients
     logps: Tensor  # of random events and yes/no choices
-    nudges: Tensor  # of the random quote changes
     values: Tensor  # [step + 1, game]
     facts: Tensor  # [step + 1, game, fact]
     features: Tensor
@@ -140,33 +136,20 @@ def facts(m: Market) -> Tensor:
 FACTS = 16 + 17 + 2 + 4 * (DEALERS - 1) + len(KINDS) + 1 + 5
 
 
-def rollout(agent, critic, m: Market, state, plan: Plan, gen: torch.Generator) -> Rollout:
-    rewards, logps, nudges, seen, features = [], [], [], [], []
+def rollout(agent, critic, m: Market, state, plan: Plan) -> Rollout:
+    rewards, logps, seen, features = [], [], [], []
     for _ in range(plan.chunk):
         seen.append(facts(m))
         v = m.view()
         table, state, y = agent(market_inputs(v), state)
-        q, nudge = at_inventory(table, v.inv), torch.zeros(m.games)
-        if plan.jiggle:
-            noise = plan.jiggle * torch.randn(2, m.games, generator=gen)
-            ask, bid = q.ask + noise[0], q.bid + noise[1]
-            for played, meant in ((ask, q.ask), (bid, q.bid)):
-                nudge = nudge - ((played.detach() - meant) / plan.jiggle) ** 2 / 2
-            q = replace(q, ask=ask, bid=bid)
-        rewards.append(m.step(q) / REWARD_UNIT)
-        if plan.jiggle:  # the future is credited to the random change, so it must not flow back as well
-            logps.append(m.logp_switch)
-            m.detach()
-        else:
-            logps.append(m.logp)
-        nudges.append(nudge)
+        rewards.append(m.step(at_inventory(table, v.inv)) / REWARD_UNIT)
+        logps.append(m.logp)
         features.append(y)
     seen.append(facts(m))
     seen = torch.stack(seen)
     with torch.no_grad():
         values = critic(seen)[..., 0]
-    rewards, logps, nudges, features = map(torch.stack, (rewards, logps, nudges, features))
-    return Rollout(rewards, logps, nudges, values, seen, features, state)
+    return Rollout(torch.stack(rewards), torch.stack(logps), values, seen, torch.stack(features), state)
 
 
 def advantages(rewards: Tensor, values: Tensor, discount: float, smooth: float) -> Tensor:
@@ -177,19 +160,11 @@ def advantages(rewards: Tensor, values: Tensor, discount: float, smooth: float) 
     return out
 
 
-def objective(r: Rollout, plan: Plan, adv: Tensor | None = None) -> Tensor:
+def objective(rewards: Tensor, logps: Tensor, adv: Tensor) -> Tensor:
     """Its gradient is the gradient of the average reward per step."""
-    if adv is None:
-        adv = advantages(r.rewards.detach(), r.values, plan.discount, plan.smooth)
-
-    def centred(x):
-        x = x - x.mean(1, keepdim=True)
-        return x.clamp(-5 * x.std(), 5 * x.std())
-
-    total = r.rewards + r.logps * centred(adv)
-    if plan.jiggle:  # this step's reward already has its exact gradient in the quotes
-        total = total + r.nudges * centred(adv - r.rewards.detach())
-    return total.mean()
+    adv = adv - adv.mean(1, keepdim=True)
+    adv = adv.clamp(-5 * adv.std(), 5 * adv.std())
+    return (rewards + logps * adv).mean()
 
 
 def new_critic(seed: int) -> nn.Sequential:
@@ -246,12 +221,12 @@ def train(plan: Plan, path: Path) -> Agent:
         if attackers:
             attackers.join(m, plan.attack_share)
         for _ in range(plan.steps // plan.chunk):
-            r = rollout(agent, critic, m, state, plan, gen)
+            r = rollout(agent, critic, m, state, plan)
             adv = advantages(r.rewards.detach(), r.values, plan.discount, plan.smooth)
             batches = 8 if i < plan.critic_first else 4
             teach(critic, critic_opt, r.facts[:-1], adv + r.values[:-1], batches, gen)
             if i >= plan.critic_first:
-                loss = -objective(r, plan, adv)
+                loss = -objective(r.rewards, r.logps, adv)
                 if guess:
                     loss = loss + 0.005 * ((guess(r.features) - hidden) ** 2).mean()
                 opt.zero_grad()
@@ -293,5 +268,5 @@ if __name__ == "__main__":
     settings = json.loads(sys.argv[2])
     if "rivals" in settings:
         settings["rivals"] = tuple(settings["rivals"])
-    torch.set_num_threads(2)
+    torch.set_num_threads(int(os.environ.get("THREADS", 2)))
     train(Plan(**settings), Path(sys.argv[1]))

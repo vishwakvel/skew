@@ -20,7 +20,7 @@ class NoValue(nn.Module):
 QUOTES, SWITCHES = [1.0, 1.0, 0, 0, 0], [0, 0, 1.0, 1.0, 1.0]
 
 
-def brute_force(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=12, h=0.04):
+def brute_force(agent, kinds, seeds, what=QUOTES, games=40_000, steps=12, h=0.04):
     """Move our answers by h both ways on the same games, and measure what happens."""
     slopes = []
     for seed in seeds:
@@ -30,27 +30,26 @@ def brute_force(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=12
             moved.load_state_dict(agent.state_dict())
             moved.start += way * h * torch.tensor(what)
             m = Market(games, kinds, seed=seed, rival_rule=RULE)
-            plan = Plan(chunk=steps, jiggle=jiggle)
+            plan = Plan(chunk=steps)
             with torch.no_grad():
-                r = train.rollout(
-                    moved, NoValue(), m, None, plan, torch.Generator().manual_seed(seed + 10**6)
-                )
+                r = train.rollout(moved, NoValue(), m, None, plan)
             ends.append(r.rewards.sum(0) * train.REWARD_UNIT)
         slopes.append((ends[0] - ends[1]) / (2 * h))
     x = torch.cat(slopes)
     return x.mean().item(), (x.std() / len(x) ** 0.5).item()
 
 
-def from_trainer(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=12):
+def from_trainer(agent, kinds, seeds, what=QUOTES, games=40_000, steps=12):
     got = []
     for seed in seeds:
         shift = torch.zeros((), requires_grad=True)
         start = agent.start.clone()
         agent.start = start + shift * torch.tensor(what)
         m = Market(games, kinds, seed=seed, rival_rule=RULE)
-        plan = Plan(chunk=steps, jiggle=jiggle, discount=1.0, smooth=1.0)
-        r = train.rollout(agent, NoValue(), m, None, plan, torch.Generator().manual_seed(seed + 10**6))
-        (g,) = torch.autograd.grad(train.objective(r, plan), shift)
+        plan = Plan(chunk=steps)
+        r = train.rollout(agent, NoValue(), m, None, plan)
+        adv = train.advantages(r.rewards.detach(), r.values, 1.0, 1.0)
+        (g,) = torch.autograd.grad(train.objective(r.rewards, r.logps, adv), shift)
         got.append(g.item() * steps * train.REWARD_UNIT)
         agent.start = start
     x = torch.tensor(got)
@@ -58,19 +57,17 @@ def from_trainer(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=1
 
 
 @pytest.mark.parametrize(
-    "kinds, jiggle, what, h",
+    "kinds, what, h",
     [
-        (("static",), 0.0, QUOTES, 0.04),
-        (("static",), 0.0, SWITCHES, 0.3),
-        (("static",), 0.1, QUOTES, 0.04),
-        (("static",), 0.1, SWITCHES, 0.3),
-        (("undercut", "grudge"), 0.1, QUOTES, 0.04),
+        (("static",), QUOTES, 0.04),
+        (("static",), SWITCHES, 0.3),
+        (("match", "volume"), QUOTES, 0.04),
     ],
 )
-def test_gradient_matches_brute_force(kinds, jiggle, what, h):
+def test_gradient_matches_brute_force(kinds, what, h):
     agent = Agent(seed=0)
-    true, e1 = brute_force(agent, kinds, jiggle, range(4), what, h=h)
-    ours, e2 = from_trainer(agent, kinds, jiggle, range(10, 18), what)
+    true, e1 = brute_force(agent, kinds, range(4), what, h=h)
+    ours, e2 = from_trainer(agent, kinds, range(10, 18), what)
     assert abs(true - ours) < 4 * math.hypot(e1, e2) + 0.02 * abs(true), (true, e1, ours, e2)
 
 
@@ -103,7 +100,7 @@ def test_three_collapses_stop_training(monkeypatch, tmp_path):
 def test_same_seed_same_agent(monkeypatch, tmp_path):
     rising = itertools.count()
     monkeypatch.setattr(train, "check", lambda *_: next(rising))  # so the last version is kept
-    a, b = (train.train(Plan(seed=5, jiggle=0.1, **SMALL), tmp_path / f"{k}.pt") for k in "ab")
+    a, b = (train.train(Plan(seed=5, **SMALL), tmp_path / f"{k}.pt") for k in "ab")
     assert torch.equal(a.out.weight, b.out.weight)
     assert not torch.equal(a.out.weight, Agent(seed=5).out.weight)
 

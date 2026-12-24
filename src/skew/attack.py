@@ -13,7 +13,7 @@ from torch import Tensor, nn
 from skew.agent import Agent
 from skew.baselines import SPECS, Maker, tune, tuned_rule
 from skew.sim import Market
-from skew.train import ATTACK_WIDTH, REWARD_UNIT, Plan, advantages, facts, new_critic, teach
+from skew.train import ATTACK_WIDTH, REWARD_UNIT, Plan, advantages, facts, new_critic, objective, teach
 
 Victim = Callable[[], Maker]  # gives a fresh player, memory empty
 RULE = SPECS["rule"]
@@ -98,10 +98,8 @@ def search_network(victim: Victim, seed: int, honest: bool, episodes: int = 150,
             adv = advantages(rewards.detach(), values, plan.discount, plan.smooth)
             teach(critic, critic_opt, seen[:-1], adv + values[:-1], 4, gen)
             if i >= 5:
-                adv = adv - adv.mean(1, keepdim=True)
-                adv = adv.clamp(-5 * adv.std(), 5 * adv.std())
                 opt.zero_grad()
-                (rewards + torch.stack(logps) * adv).mean().backward()
+                objective(rewards, torch.stack(logps), adv).backward()
                 nn.utils.clip_grad_norm_(attacker.parameters(), 0.5)
                 opt.step()
             for thing in (m, guest, player):

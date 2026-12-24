@@ -184,7 +184,6 @@ class Market:
         off = torch.stack([self._decide(q.ask_off), self._decide(q.bid_off)], 1)
 
         hedged = self._decide(q.hedge, self.inv[:, 0] != 0).to(self.inv.dtype)
-        self.logp_switch = self.logp  # our own yes/no choices, before the market does anything
         change = -torch.sign(self.inv[:, 0]) * hedged
         rivals = self.inv[:, 1:]
         cut = (self.rand(DEALERS - 1) < 0.25) & (rivals.abs() >= CAP - 1)
