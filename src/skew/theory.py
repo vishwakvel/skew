@@ -136,10 +136,10 @@ def self_play(seed: int, minutes: float, games: int = 4096, steps: int = 64) -> 
     gen = torch.Generator().manual_seed(seed)
     with torch.random.fork_rng():
         torch.manual_seed(seed)
-        net = lambda out: nn.Sequential(
-            nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, out)
+        actor, critic = (
+            nn.Sequential(nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, n))
+            for n in (2, 1)
         )
-        actor, critic = net(2), net(1)
     nn.init.zeros_(actor[-1].weight)
     nn.init.ones_(actor[-1].bias)
     log_std = nn.Parameter(torch.full((2,), -1.0))
