@@ -36,3 +36,5 @@ pkill -INT -f "skew.record run"                                                 
 
 It reconnects by itself and logs every gap in `data/live/gaps.jsonl`. It does not survive a
 restart or a closed laptop lid, so start it again after either.
+
+Check the last 24 hours with `uv run python -m skew.record check`.
