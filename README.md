@@ -16,3 +16,9 @@ A reinforcement learning market maker, trained against adversarial dealers and t
 Design finished, build starting. Results will be added as each exam is run.
 
 Paper trading only: no wallets, keys or orders.
+
+## Run the tests
+
+```
+uv run pytest
+```

@@ -1,0 +1,26 @@
+[project]
+name = "skew"
+version = "0.1.0"
+description = "A reinforcement learning market maker tested against adversarial dealers and real markets"
+readme = "README.md"
+authors = [
+    { name = "Vishwak", email = "45471435+vishwakvel@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.5.5",
+    "polars>=2.2.0",
+    "websockets>=17.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
