@@ -103,3 +103,18 @@ def test_reported_score_uses_fresh_games():
 def test_unfinished_search_says_so():
     t = tune(torch.zeros(2), torch.ones(2), lambda s, seed: s.sum(-1).exp(), seed=0, max_rounds=3)
     assert t.levelled_off is False and t.rounds == 3
+
+
+def test_saved_settings_are_complete_and_settled():
+    import json
+
+    from skew.baselines import best_makers
+    from skew.data import CONFIGS
+
+    rules = json.loads((CONFIGS / "rules.json").read_text())
+    for name, spec in SPECS.items():
+        tries = rules[name]
+        assert len(tries) == 6 and tries[0]["levelled_off"]
+        assert tries[0]["score"] == max(t["score"] for t in tries)
+        assert len(tries[0]["settings"]) == len(spec.start)
+    assert set(best_makers()) == {*SPECS, "back_off"}

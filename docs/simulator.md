@@ -51,3 +51,48 @@ was an average of 5%.
 **Passed.** When playing themselves the agents earn 1% to 3% more than at equilibrium.
 
 Run one seed with `python -m skew.theory SEED MINUTES FOLDER`.
+
+## The formulas to beat
+
+Scores are average points per 300-step game, against the training rivals. Each formula was tuned from
+four random starts, then twice more from its best result. All 24 searches levelled off. Each score uses
+40,000 games that its search never saw.
+
+| Formula | Best score | Four starts |
+|---|---|---|
+| Fixed distance | -0.1 | -1.0 to -0.1 |
+| Avellaneda-Stoikov | 6.0 | 5.6 to 6.0 |
+| GLFT | 6.0 | 5.7 to 6.0 |
+| **Tuned rule** | **12.5** | 11.7 to 12.4 |
+
+The tuned rule follows the best rival, leans against inventory and with the flow, widens in danger,
+hedges, and can stop quoting a side. Tuned without that off switch it scores 11.3. Every formula may
+hedge.
+
+## When pick-offs get worse
+
+The share of pick-offs that hit us is the assumption that matters most, so here it is at fixed values.
+The first column is the normal game, where it varies. The last column has rivals no formula was tuned
+on. Standard errors are 0.5 or less.
+
+| Formula | Normal | None hit | A quarter | All hit | New rivals |
+|---|---|---|---|---|---|
+| Fixed distance | -0.4 | 4.5 | -0.4 | -14.8 | 0.6 |
+| Avellaneda-Stoikov | 5.6 | 10.5 | 5.8 | -9.2 | 6.6 |
+| GLFT | 5.6 | 10.6 | 5.8 | -9.4 | 6.7 |
+| **Tuned rule** | **12.4** | **15.1** | **11.8** | **6.4** | **13.0** |
+| Quote nothing | 0 | 0 | 0 | 0 | 0 |
+
+If every pick-off hits, the textbook formulas lose money and quoting nothing beats them. Any headline
+result should be read next to this table.
+
+Reproduce with `python -m skew.baselines tune` and `python -m skew.baselines stress`.
+
+## Known limits
+
+- Scores depend on how coins are weighted. Every coin counts equally here. Busy coins get picked off
+  more, and an earlier version that favoured them was about twice as hard for the same rule.
+- Rivals react to quotes, but they are programs we wrote, not real firms.
+- Trades are one unit each, and there is no queue: customers choose by price and chance.
+- Rivals are not picked off by jumps. Only our maker is.
+- A good score here is not a profit forecast.

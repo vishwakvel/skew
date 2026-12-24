@@ -13,7 +13,10 @@ A reinforcement learning market maker, trained against adversarial dealers and t
 
 ## Status
 
-Design finished, build starting. Results will be added as each exam is run.
+- Live recorder: running.
+- [Simulated market](docs/simulator.md): built, with every formula tuned. Learning agents came within 3%
+  of the exact solution in a small game.
+- Next: the agent itself. Results will be added as each exam is run.
 
 Paper trading only: no wallets, keys or orders.
 

@@ -175,13 +175,13 @@ def tune(
 GAMES_A_TRY, FINAL_GAMES, RESTARTS = 256, 40_000, 4
 
 
-def _tune_one(job: tuple[str, int, list[float]]) -> dict:
-    """One restart of one formula, against the training rivals."""
+def _tune_one(job: tuple[str, int, list[float], list[float] | None]) -> dict:
+    """One search for one formula against the training rivals: from scratch, or from known settings."""
     from skew.rivals import TRAINING
     from skew.sim import play
 
     torch.set_num_threads(2)
-    name, seed, rival_rule = job
+    name, seed, rival_rule, known = job
     spec, rival_rule = SPECS[name], torch.tensor(rival_rule)
 
     def score(settings: Tensor, seed: int) -> Tensor:
@@ -191,7 +191,10 @@ def _tune_one(job: tuple[str, int, list[float]]) -> dict:
         return play(maker, n * games, TRAINING, seed, rival_rule=rival_rule, copies=n).view(n, games)
 
     began = time.monotonic()
-    t = tune(spec.start, spec.width, score, seed)
+    if known is None:
+        t = tune(spec.start, spec.width, score, seed)
+    else:
+        t = tune(torch.tensor(known), spec.width / 2, score, seed)
     out = asdict(t) | {"settings": [round(x, 5) for x in t.settings.tolist()], "restart": seed}
     out |= {"minutes": round((time.monotonic() - began) / 60, 1)}
     print(name, json.dumps(out), flush=True)
@@ -203,18 +206,68 @@ def main() -> None:
     from concurrent.futures import ProcessPoolExecutor
 
     with ProcessPoolExecutor(5) as pool:
-        first = list(pool.map(_tune_one, [("rule", 10 + k, SPECS["rule"].start.tolist()) for k in range(2)]))
+        first = list(
+            pool.map(_tune_one, [("rule", 10 + k, SPECS["rule"].start.tolist(), None) for k in range(2)])
+        )
         rival = max(first, key=lambda t: t["score"])["settings"]
-        jobs = [(name, k, rival) for name in SPECS for k in range(RESTARTS)]
+        jobs = [(name, k, rival, None) for name in SPECS for k in range(RESTARTS)]
         done = list(pool.map(_tune_one, jobs))
-    result = {"rival_rule": rival, "back_off": None}
-    for name in SPECS:
-        mine = [t for (n, _, _), t in zip(jobs, done) if n == name]
-        result[name] = sorted(mine, key=lambda t: -t["score"])
+        found = {name: [t for job, t in zip(jobs, done) if job[0] == name] for name in SPECS}
+        _search_again(pool, rival, found)
+
+
+def _search_again(pool, rival: list[float], found: dict[str, list[dict]]) -> None:
+    """Twice more from the best so far, in case the first searches narrowed too soon. Then save."""
+    best_first = lambda tries: sorted(tries, key=lambda t: -t["score"])
+    for k in range(RESTARTS, RESTARTS + 2):
+        jobs = [(name, k, rival, best_first(found[name])[0]["settings"]) for name in SPECS]
+        for name, t in zip(SPECS, pool.map(_tune_one, jobs)):
+            found[name].append(t)
+    result = {"rival_rule": rival} | {name: best_first(tries) for name, tries in found.items()}
     (CONFIGS / "rules.json").write_text(json.dumps(result, indent=1) + "\n")
 
 
+def best_makers() -> dict[str, Maker]:
+    """The best of each formula's restarts, plus quoting nothing."""
+    rules = json.loads((CONFIGS / "rules.json").read_text())
+    return {n: SPECS[n].build(torch.tensor(rules[n][0]["settings"])) for n in SPECS} | {
+        "back_off": back_off()
+    }
+
+
+def _stress_one(job: tuple[str, str, float | None]) -> dict:
+    from skew.rivals import DEVELOPMENT, TRAINING
+    from skew.sim import play
+
+    torch.set_num_threads(2)
+    name, rivals, skill = job
+    rule = torch.tensor(json.loads((CONFIGS / "rules.json").read_text())["rival_rule"])
+    kinds = {"training": TRAINING, "development": DEVELOPMENT}[rivals]
+    # the same unseen games for every maker
+    x = play(best_makers()[name], 20_000, kinds, 3_000_000_000, skill=skill, rival_rule=rule).double()
+    out = {"maker": name, "rivals": rivals, "pickoff_share": skill}
+    out |= {"score": round(x.mean().item(), 2), "error": round(x.std().item() / len(x) ** 0.5, 2)}
+    print(json.dumps(out), flush=True)
+    return out
+
+
+def stress() -> None:
+    """Score every formula as pick-offs get worse, and against rivals it was not tuned on."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    cases = [
+        ("training", None),
+        ("training", 0.0),
+        ("training", 0.25),
+        ("training", 1.0),
+        ("development", None),
+    ]
+    with ProcessPoolExecutor(5) as pool:
+        list(pool.map(_stress_one, [(n, r, s) for r, s in cases for n in [*SPECS, "back_off"]]))
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] != ["tune"]:
-        sys.exit("usage: python -m skew.baselines tune")
-    main()
+    commands = {"tune": main, "stress": stress}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit("usage: python -m skew.baselines tune|stress")
+    commands[sys.argv[1]]()
