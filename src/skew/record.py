@@ -31,7 +31,13 @@ MARKET = ("bbo", "trades")
 SEC = 1_000_000_000
 HOUR_US = 3_600_000_000
 WARN_GB, STOP_GB = 20, 10
+HEALTHY_S = 60  # a session this long resets the reconnect wait
+CONNECTED = '{"channel":"connected"}'  # our own marker: old trades are resent after it
 log = logging.getLogger("skew.record")
+
+
+class FeedRefused(RuntimeError):
+    """The server never confirmed some feeds, so the coin list or the format is wrong."""
 
 
 class HourlyWriter:
@@ -68,6 +74,10 @@ class HourlyWriter:
             os.rename(f"{self._path}.part", self._path)
         self._file = self._hour = None
 
+    def abandon(self) -> None:
+        """After a file error: leave the `.part` file as it is and start a new one."""
+        self._file = self._hour = None
+
 
 def _began_ns(path: Path) -> int:
     return int(path.name.split("-")[1].split(".")[0])
@@ -83,7 +93,7 @@ def _read_file(path: Path) -> Iterator[str]:
             for line in f:
                 if line.endswith(b"\n"):
                     yield line[:-1].decode()
-        except (EOFError, zlib.error):
+        except (EOFError, zlib.error, gzip.BadGzipFile):
             log.warning("%s ends early", path)
 
 
@@ -91,6 +101,17 @@ def read_lines(day_dir: Path) -> Iterator[str]:
     """Yield "<recv_ns> <raw json>" lines in recording order, up to any cut-off point."""
     for path in _files(day_dir):
         yield from _read_file(path)
+
+
+def read_gaps(root: Path) -> list[dict]:
+    """Logged gaps in microseconds. Rows with a `coin` concern that coin only."""
+    path, rows = root / "gaps.jsonl", []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            log.warning("skipping a damaged row in %s", path)
+    return rows
 
 
 class ContextThrottle:
@@ -123,74 +144,113 @@ class _Recorder:
     def __init__(self, coins, root, silence_s, confirm_s, ping_s, disk_s, free_gb):
         self.subs = [(feed, coin) for coin in coins for feed in FEEDS]
         self.root, self.free_gb = root, free_gb
-        self.silence_ns, self.confirm_ns = int(silence_s * SEC), int(confirm_s * SEC)
-        self.ping_ns, self.disk_ns = int(ping_s * SEC), int(disk_s * SEC)
+        self.silence_s, self.confirm_s, self.ping_s, self.disk_s = silence_s, confirm_s, ping_s, disk_s
         self.writer, self.throttle = HourlyWriter(root), ContextThrottle()
         self.gap: str | None = "start"
         self.last_market = _last_market_ns(root) or time.time_ns()
+        self.heard = time.monotonic()  # silence needs both clocks: this one stops while asleep
         self.confirmed_once = False
+        self.waiting: set[tuple[str, str]] = set()
+        self.lost: dict[tuple[str, str], int] = {}
 
-    def _log_gap(self, end_ns: int) -> None:
-        row = {"start": self.last_market // 1000, "end": end_ns // 1000, "why": self.gap or "silence"}
-        with open(self.root / "gaps.jsonl", "a") as f:
-            f.write(json.dumps(row) + "\n")
+    def _log_gap(self, start_ns: int, end_ns: int, why: str, **extra) -> None:
+        row = {"start": start_ns // 1000, "end": end_ns // 1000, "why": why} | extra
+        path = self.root / "gaps.jsonl"
+        torn = path.exists() and path.read_bytes()[-1:] not in (b"", b"\n")
+        with open(path, "a") as f:
+            f.write(("\n" if torn else "") + json.dumps(row) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         log.info("gap %s", row)
-        self.gap = None
 
-    def _save(self, recv: int, raw: str, waiting: set) -> None:
-        msg = json.loads(raw)
-        channel = msg["channel"]
+    def _found(self, sub: tuple[str, str], now_ns: int) -> None:
+        if sub in self.lost:
+            self._log_gap(self.lost.pop(sub), now_ns, f"{sub[0]} refused", coin=sub[1])
+
+    def _save(self, recv: int, raw: str) -> None:
+        try:
+            msg = json.loads(raw)
+            channel = msg["channel"]
+            if channel == "activeAssetCtx" and not self.throttle.keep(msg["data"]["coin"], recv):
+                return
+            if channel == "subscriptionResponse":
+                sub = msg["data"]["subscription"]
+                sub = (sub["type"], sub["coin"])
+                self.waiting.discard(sub)
+                self._found(sub, recv)
+                return
+        except (ValueError, KeyError, TypeError):
+            log.error("unreadable message: %.300r", raw)
+            self.writer.write(recv, json.dumps({"channel": "unreadable", "raw": str(raw)}))
+            return
+        if channel == "pong":
+            return
         if channel in MARKET:
-            if self.gap or recv - self.last_market > self.silence_ns:
-                self._log_gap(recv)
-            self.last_market = recv
-            self.writer.write(recv, raw)
-        elif channel == "activeAssetCtx":
-            if self.throttle.keep(msg["data"]["coin"], recv):
-                self.writer.write(recv, raw)
-        elif channel == "subscriptionResponse":
-            sub = msg["data"]["subscription"]
-            waiting.discard((sub["type"], sub["coin"]))
-        elif channel != "pong":
-            log.error("unexpected message: %s", raw[:300])
+            if self.gap or recv - self.last_market > self.silence_s * SEC:
+                self._log_gap(self.last_market, recv, self.gap or "silence")
+                self.gap = None
+            self.last_market, self.heard = recv, time.monotonic()
+        elif channel != "activeAssetCtx":
+            log.error("unexpected message: %.300s", raw)
+        self.writer.write(recv, raw)
+
+    async def _subscribe(self, ws, subs) -> None:
+        for feed, coin in subs:
+            sub = {"type": feed, "coin": coin}
+            await ws.send(json.dumps({"method": "subscribe", "subscription": sub}))
+
+    def _check_confirmed(self, began_ns: int) -> None:
+        if not self.waiting:
+            return
+        if not self.confirmed_once:
+            raise FeedRefused(f"feeds not confirmed: {sorted(self.waiting)}")
+        # One refused coin must not stop the others mid-run, so log it and keep asking.
+        log.error("feeds not confirmed, asking again: %s", sorted(self.waiting))
+        for sub in self.waiting:
+            self.lost.setdefault(sub, began_ns)
 
     async def session(self, ws) -> bool:
         """Record one connection. True means stop for good, False means reconnect."""
-        for feed, coin in self.subs:
-            sub = {"type": feed, "coin": coin}
-            await ws.send(json.dumps({"method": "subscribe", "subscription": sub}))
-        waiting, checking = set(self.subs), True
-        began = pinged = time.time_ns()
-        checked = 0
+        began_ns, now = time.time_ns(), time.monotonic()
+        self.heard = asked = pinged = now
+        checked = now - self.disk_s
+        self.writer.write(began_ns, CONNECTED)
+        self.waiting = set(self.subs)
+        await self._subscribe(ws, self.subs)
         while True:
             try:
-                raw = await asyncio.wait_for(ws.recv(), min(1.0, self.silence_ns / SEC / 4))
-                self._save(time.time_ns(), raw, waiting)
+                raw = await asyncio.wait_for(ws.recv(), min(1.0, self.silence_s / 4))
+                self._save(time.time_ns(), raw)
             except TimeoutError:
                 pass
-            now = time.time_ns()
-            if checking and not waiting:
+            now = time.monotonic()
+            if not self.waiting and not self.confirmed_once:
                 log.info("all %d feeds confirmed", len(self.subs))
-                self.confirmed_once, checking = True, False
-            elif checking and now - began > self.confirm_ns:
-                message = f"feeds not confirmed: {sorted(waiting)}"
-                if not self.confirmed_once:
-                    raise RuntimeError(message)
-                log.error(message)  # one lost coin must not stop the others mid-run
-                checking = False
-            if now - max(began, self.last_market) > self.silence_ns:
+                self.confirmed_once = True
+            if now - asked >= self.confirm_s:
+                asked = now
+                self._check_confirmed(began_ns)
+                await self._subscribe(ws, sorted(self.waiting))
+            asleep = time.time_ns() - max(began_ns, self.last_market) > self.silence_s * SEC
+            if self.confirmed_once and (asleep or now - self.heard > self.silence_s):
+                log.warning("no market data for %s s, reconnecting", self.silence_s)
                 self.gap = self.gap or "silence"
                 return False
-            if now - pinged > self.ping_ns:
+            if now - pinged >= self.ping_s:
                 await ws.send('{"method":"ping"}')
                 pinged = now
-            if now - checked > self.disk_ns:
+            if now - checked >= self.disk_s:
                 checked, free = now, self.free_gb()
                 if free < STOP_GB:
                     log.error("stopping: %.1f GB free", free)
                     return True
                 if free < WARN_GB:
                     log.warning("low disk: %.1f GB free", free)
+
+    def close(self) -> None:
+        for sub in list(self.lost):
+            self._found(sub, time.time_ns())
+        self.writer.close()
 
 
 async def record(
@@ -214,14 +274,25 @@ async def record(
 
         async def run() -> None:
             # Retry every connection failure: an overnight run must outlive any outage.
+            wait = retry_s
             async for ws in connect(url, max_size=2**24, process_exception=lambda e: None):
+                began = time.monotonic()
                 try:
                     if await recorder.session(ws):
                         return
+                except FeedRefused:
+                    raise
                 except ConnectionClosed as e:
                     log.warning("disconnected: %s", e)
                     recorder.gap = recorder.gap or "disconnect"
-                await asyncio.sleep(retry_s)
+                except Exception:  # days of data are worth more than a tidy exit
+                    log.exception("unexpected error, reconnecting")
+                    recorder.gap = "error"
+                    recorder.writer.abandon()
+                if time.monotonic() - began > HEALTHY_S:
+                    wait = retry_s
+                await asyncio.sleep(wait)
+                wait = min(wait * 2, 60)  # the exchange allows 30 new connections a minute
 
         tasks = [asyncio.create_task(run()), asyncio.create_task((stop or asyncio.Event()).wait())]
         try:
@@ -232,49 +303,59 @@ async def record(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            recorder.writer.close()
+            recorder.close()
 
 
-def _count(path: Path, start_us: int, end_us: int) -> tuple[Counter, np.ndarray, int]:
-    messages, lags, last = Counter(), [], 0
+def _count(path: Path, start_us: int, end_us: int) -> tuple[Counter, dict[str, int], np.ndarray]:
+    """Market messages per coin, when each coin was last heard, and quote delays in ms."""
+    messages, last, lags = Counter(), {}, []
     for line in _read_file(path):
         recv, raw = line.split(" ", 1)
         recv = int(recv) // 1000
         if not start_us <= recv <= end_us:
             continue
         msg = json.loads(raw)
+        if msg["channel"] not in MARKET or not msg["data"]:
+            continue
         data = msg["data"][0] if msg["channel"] == "trades" else msg["data"]
         messages[data["coin"]] += 1
-        if msg["channel"] in MARKET:
-            last = recv
+        last[data["coin"]] = recv
         if msg["channel"] == "bbo":
             lags.append(recv / 1000 - data["time"])
-    return messages, np.array(lags), last
+    return messages, last, np.array(lags)
 
 
 def health(root: Path, start_us: int, end_us: int) -> dict:
     """How complete a stretch of recording is. Reports counts and delays, never prices."""
     paths = [p for day in sorted(root.glob("????-??-??")) for p in _files(day)]
-    paths = [p for p in paths if start_us // HOUR_US <= _began_ns(p) // 1000 // HOUR_US <= end_us // HOUR_US]
+    first, final = start_us // HOUR_US, end_us // HOUR_US
+    paths = [p for p in paths if first <= _began_ns(p) // 1000 // HOUR_US <= final]
+    n = len(paths)
     with ProcessPoolExecutor(4) as pool:
-        n = len(paths)
         parts = list(pool.map(_count, paths, [start_us] * n, [end_us] * n))
-    lags = np.concatenate([p[1] for p in parts] or [np.array([])])
-    lags = lags[lags < 5000]  # quiet coins resend an old quote on connect
-    rows = [json.loads(x) for x in (root / "gaps.jsonl").read_text().splitlines()]
-    spans = [(max(g["start"], start_us), min(g["end"], end_us)) for g in rows]
-    last = max([p[2] for p in parts] or [0]) or start_us
+    messages, heard = Counter(), {}
+    for counts, last, _ in parts:
+        messages.update(counts)
+        heard.update(last)
+    lags = np.concatenate([p[2] for p in parts] or [np.array([])])
+    prompt = lags[lags < 5000]  # quiet coins resend an old quote on connect
+    rows = read_gaps(root)
+    spans = [(max(g["start"], start_us), min(g["end"], end_us)) for g in rows if "coin" not in g]
+    last = max(heard.values(), default=start_us)
     if end_us - last > 10_000_000 and not any(a <= last < b for a, b in spans):
         spans.append((last, end_us))  # a stopped recorder cannot log its own silence
     spans = [(a, b) for a, b in spans if b > a]
-    hours = (end_us - start_us) / 3.6e9
+    hours = (end_us - start_us) / HOUR_US
     return {
         "hours": hours,
         "gaps": len(spans),
         "gap_seconds": sum(b - a for a, b in spans) / 1e6,
-        "messages": dict(sorted(sum((p[0] for p in parts), Counter()).items())),
-        "lag_ms_p50": float(np.median(lags)) if len(lags) else None,
-        "lag_ms_p99": float(np.quantile(lags, 0.99)) if len(lags) else None,
+        "coin_gaps": sum("coin" in g and g["end"] > start_us and g["start"] < end_us for g in rows),
+        "messages": dict(sorted(messages.items())),
+        "silent_minutes": {c: round((end_us - t) / 6e7, 1) for c, t in sorted(heard.items())},
+        "lag_ms_p50": float(np.median(prompt)) if len(prompt) else None,
+        "lag_ms_p99": float(np.quantile(prompt, 0.99)) if len(prompt) else None,
+        "late_share": float((lags >= 5000).mean()) if len(lags) else None,
         "negative_lag_share": float((lags < 0).mean()) if len(lags) else None,
         "gb_per_day": sum(p.stat().st_size for p in paths) / 1e9 * 24 / hours,
         "free_gb": shutil.disk_usage(root).free / 1e9,
@@ -283,14 +364,15 @@ def health(root: Path, start_us: int, end_us: int) -> dict:
 
 def _check_cli(root: Path, hours: float) -> None:
     now = time.time_ns() // 1000
-    first = json.loads((root / "gaps.jsonl").read_text().splitlines()[0])["end"]
+    first = read_gaps(root)[0]["end"]
     result = health(root, max(first, now - int(hours * 3.6e9)), now)
-    messages = result.pop("messages")
+    messages, silent = result.pop("messages"), result.pop("silent_minutes")
     for name, value in result.items():
         print(f"{name:20} {value if value is None else round(value, 3)}")
     missing = set(json.loads(Path("configs/coins.json").read_text())["recorded"]) - set(messages)
     print(f"{'coins seen':20} {len(messages)}, missing: {sorted(missing) or 'none'}")
-    print(f"{'quietest':20} {sorted(messages.items(), key=lambda kv: kv[1])[:5]}")
+    print(f"{'fewest messages':20} {sorted(messages.items(), key=lambda kv: kv[1])[:5]}")
+    print(f"{'longest silent, min':20} {sorted(silent.items(), key=lambda kv: -kv[1])[:5]}")
 
 
 async def _run_cli(root: Path) -> None:

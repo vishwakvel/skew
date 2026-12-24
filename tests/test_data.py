@@ -8,14 +8,16 @@ import polars as pl
 import pytest
 
 from skew.data import (
+    _parse_live,
     check_access,
     clean_quotes,
     clean_trades,
     is_usable,
     legal_price,
-    parse_live,
+    load_day,
     sz_decimals,
 )
+from skew.record import HourlyWriter
 
 # --- legal prices ---
 
@@ -31,6 +33,7 @@ from skew.data import (
         (9.99996, 0, +1, 10.0),  # crosses a power of ten
         (1234.6, 1, +1, 1234.6),  # already legal: unchanged
         (1234.6, 1, -1, 1234.6),
+        (97144.00007, 5, +1, 97145.0),  # a hair above legal still rounds up
     ],
 )
 def test_legal_price(px, szd, side, want):
@@ -106,9 +109,9 @@ def quotes(*rows):
 
 
 def trades(*rows):
-    full = [(ts, recv, 1, 1.0, 1.0, tid, None, None) for ts, recv, tid in rows]
+    full = [(ts, recv, 1, 1.0, 1.0, tid, None, None, False) for ts, recv, tid in rows]
     schema = {"ts": pl.Int64, "recv": pl.Int64, "side": pl.Int8, "px": pl.Float64, "sz": pl.Float64}
-    schema |= {"tid": pl.String, "maker": pl.String, "taker": pl.String}
+    schema |= {"tid": pl.String, "maker": pl.String, "taker": pl.String, "replay": pl.Boolean}
     return pl.DataFrame(full, schema=schema, orient="row")
 
 
@@ -136,9 +139,14 @@ def test_trades_drop_repeats():
     assert df["tid"].to_list() == ["a", "b"] and dropped["repeat"] == 1
 
 
-def test_replayed_trades_are_not_live():
-    df, dropped = clean_trades(trades((0, 5_000_001, "old"), (5_000_000, 5_100_000, "new")))
-    assert df["tid"].to_list() == ["new"] and dropped["replayed"] == 1
+def test_late_live_trades_are_kept():
+    df, dropped = clean_trades(trades((0, 7_000_000, "late"), (8_000_000, 8_100_000, "new")))
+    assert df["tid"].to_list() == ["late", "new"] and sum(dropped.values()) == 0
+
+
+def test_trades_out_of_order_are_dropped():
+    df, dropped = clean_trades(trades((20, 21, "a"), (10, 22, "b")))
+    assert df["tid"].to_list() == ["a"] and dropped["out_of_order"] == 1
 
 
 @pytest.mark.parametrize(
@@ -166,7 +174,7 @@ QUOTE = (
 
 
 def test_parse_live():
-    q, t = parse_live([TRADE, QUOTE, TRADE.replace("ADA", "BTC")], "ADA")
+    q, t = _parse_live([TRADE, QUOTE, TRADE.replace("ADA", "BTC")], "ADA")
     r = t.row(0, named=True)
     assert len(t) == 1
     assert (r["ts"], r["recv"], r["side"]) == (1798134879353000, 1798134879500000, -1)
@@ -175,13 +183,13 @@ def test_parse_live():
 
 
 def test_parse_live_buy():
-    _, t = parse_live([TRADE.replace('"side":"A"', '"side":"B"')], "ADA")
+    _, t = _parse_live([TRADE.replace('"side":"A"', '"side":"B"')], "ADA")
     r = t.row(0, named=True)
     assert (r["side"], r["maker"], r["taker"]) == (1, "0xseller", "0xbuyer")
 
 
 def test_parse_live_empty_side_counts_as_empty():
-    q, _ = parse_live([QUOTE.replace('{"px":"0.49","sz":"3","n":1}', "null")], "ADA")
+    q, _ = _parse_live([QUOTE.replace('{"px":"0.49","sz":"3","n":1}', "null")], "ADA")
     assert clean_quotes(q)[1]["empty"] == 1
 
 
@@ -191,4 +199,76 @@ def test_parse_live_empty_side_counts_as_empty():
 )
 def test_parse_live_stops_on_a_changed_format(raw):
     with pytest.raises((KeyError, ValueError)):
-        parse_live([f"1 {raw}"], "ADA")
+        _parse_live([f"1 {raw}"], "ADA")
+
+
+def test_first_trades_after_a_connection_are_replays():
+    """On subscribe the server resends about 30 old trades, some only a second old."""
+    connected = '1798134879000000000 {"channel":"connected"}'
+    second = TRADE.replace('"tid":7', '"tid":8')
+    _, t = _parse_live([connected, TRADE, second, connected, TRADE.replace('"tid":7', '"tid":9')], "ADA")
+    assert t["replay"].to_list() == [True, False, True]
+    df, dropped = clean_trades(t)
+    assert df["tid"].to_list() == ["8"] and dropped["replayed"] == 2
+    assert "replay" not in df.columns
+
+
+# --- loading a recorded day ---
+
+NOON = 1798113600_000000000  # 2026-12-24 12:00 UTC
+
+
+def record_day(root, coin="ADA", seconds=(0, 1, 2)):
+    w = HourlyWriter(root / "data/live")
+    w.write(NOON, '{"channel":"connected"}')
+    for k in seconds:
+        at = NOON + k * 1_000_000_000
+        for line in (QUOTE, TRADE, TRADE):
+            raw = line.split(" ", 1)[1].replace("ADA", coin)
+            ms = str(at // 1_000_000 - 300)
+            raw = raw.replace("1798134883360", ms).replace("1798134879353", ms)
+            w.write(at, raw.replace('"tid":7', f'"tid":{at}'))
+    w.close()
+
+
+def test_load_live_day_reports_what_is_missing(tmp_path):
+    record_day(tmp_path, seconds=(0, 1, 2, 60))
+    d = load_day("ADA", date(2026, 12, 24), "live", root=tmp_path)
+    us = NOON // 1000
+    midnight = us - 12 * 3_600_000_000
+    assert d.usable and len(d.quotes) == 4
+    assert d.gaps == [
+        (midnight, us),
+        (us + 2_000_000, us + 60_000_000),
+        (us + 60_000_000, midnight + 86_400_000_000),
+    ]
+
+
+def test_logged_gaps_reach_the_loader(tmp_path):
+    record_day(tmp_path)
+    us = NOON // 1000
+    rows = [{"start": us + 1, "end": us + 9, "why": "disconnect"},
+            {"start": us + 2, "end": us + 5, "why": "trades refused", "coin": "BTC"}]
+    (tmp_path / "data/live/gaps.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    d = load_day("ADA", date(2026, 12, 24), "live", root=tmp_path)
+    assert (us + 1, us + 9) in d.gaps and (us + 2, us + 5) not in d.gaps
+
+
+def test_load_day_refuses_held_out_coins(tmp_path):
+    record_day(tmp_path, "SOL")
+    for reason in (None, " ", "curious"):
+        with pytest.raises(PermissionError):
+            load_day("SOL", date(2026, 12, 24), "live", reason, root=tmp_path)
+
+
+def test_mistyped_source_is_refused(tmp_path):
+    record_day(tmp_path)
+    with pytest.raises(ValueError):
+        load_day("ADA", date(2026, 12, 24), "Live", root=tmp_path)
+
+
+def test_day_without_trades_is_not_usable(tmp_path):
+    w = HourlyWriter(tmp_path / "data/live")
+    w.write(NOON, QUOTE.split(" ", 1)[1])
+    w.close()
+    assert not load_day("ADA", date(2026, 12, 24), "live", root=tmp_path).usable

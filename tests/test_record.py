@@ -4,11 +4,20 @@ import json
 import pytest
 from websockets.asyncio.server import serve
 
-from skew.record import ContextThrottle, HourlyWriter, health, read_lines, record
+from skew.record import (
+    ContextThrottle,
+    FeedRefused,
+    HourlyWriter,
+    health,
+    read_gaps,
+    read_lines,
+    record,
+)
 
 HOUR = 3_600_000_000_000
 T0 = 1798135200_000000000  # 2026-12-24 18:00 UTC
 BBO = '{"channel":"bbo","data":{"coin":"ADA","time":1,"bbo":[{"px":"1","sz":"1","n":1},null]}}'
+CONNECTED = '{"channel":"connected"}'
 TRADES = '{"channel":"trades","data":[]}'
 
 
@@ -69,7 +78,7 @@ def test_context_throttle():
 # --- connection, against a local fake exchange ---
 
 
-def run_against(tmp_path, script, seconds=1.0, skip=(), **kw):
+def run_against(tmp_path, script, seconds=1.0, skip=(), skip_from=1, **kw):
     """Run the recorder against `script(ws, n)`, called once per connection after subscriptions."""
     connections = []
 
@@ -78,7 +87,7 @@ def run_against(tmp_path, script, seconds=1.0, skip=(), **kw):
         n = len(connections)
         for _ in range(3):
             sub = json.loads(await ws.recv())["subscription"]
-            if sub["type"] not in skip:
+            if sub["type"] not in skip or n < skip_from:
                 reply = {"method": "subscribe", "subscription": sub}
                 await ws.send(json.dumps({"channel": "subscriptionResponse", "data": reply}))
         await script(ws, n)
@@ -95,8 +104,8 @@ def run_against(tmp_path, script, seconds=1.0, skip=(), **kw):
 
     asyncio.run(main())
     saved = [x.split(" ", 1)[1] for d in sorted(tmp_path.glob("2*")) for x in read_lines(d)]
-    gaps = [json.loads(x) for x in (tmp_path / "gaps.jsonl").read_text().splitlines()]
-    return saved, gaps, len(connections)
+    saved = [x for x in saved if x != CONNECTED]
+    return saved, read_gaps(tmp_path), len(connections)
 
 
 def test_records_market_messages(tmp_path):
@@ -159,7 +168,7 @@ def test_restart_gap_begins_at_last_saved_message(tmp_path):
         await ws.wait_closed()
 
     run_against(tmp_path, script, 0.3)
-    last = next(iter(read_lines(next(tmp_path.glob("2*"))))).split()[0]
+    last = [x for x in read_lines(next(tmp_path.glob("2*"))) if BBO in x][-1].split()[0]
     _, gaps, _ = run_against(tmp_path, script, 0.3)
     assert gaps[-1]["why"] == "start" and gaps[-1]["start"] == int(last) // 1000
 
@@ -169,8 +178,122 @@ def test_missing_confirmation_stops(tmp_path):
         await ws.send(BBO)
         await ws.wait_closed()
 
-    with pytest.raises(RuntimeError, match="ADA"):
+    with pytest.raises(FeedRefused, match="ADA"):
         run_against(tmp_path, script, 3, skip=("bbo",), confirm_s=0.2)
+
+
+def test_everything_refused_stops_even_though_silence_comes_first(tmp_path):
+    async def script(ws, n):
+        await ws.wait_closed()
+
+    refused = ("bbo", "trades", "activeAssetCtx")
+    with pytest.raises(FeedRefused):  # silence : confirm is 1 : 3, as in real use
+        run_against(tmp_path, script, 3, skip=refused, silence_s=0.1, confirm_s=0.3)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["not json", '{"no":"channel"}', "[1]", '{"channel":"activeAssetCtx","data":{}}',
+     '{"channel":"subscriptionResponse","data":{}}'],
+)
+def test_odd_messages_are_kept_and_recording_goes_on(tmp_path, bad):
+    async def script(ws, n):
+        await ws.send(bad)
+        await ws.send(BBO)
+        await ws.wait_closed()
+
+    saved, _, n = run_against(tmp_path, script, 0.4)
+    assert n == 1 and saved[-1] == BBO
+    assert json.loads(saved[0]) == {"channel": "unreadable", "raw": bad}
+
+
+def test_file_error_does_not_end_recording(tmp_path, monkeypatch):
+    real, failed = HourlyWriter.write, []
+
+    def flaky(self, recv_ns, raw):
+        if raw == BBO and not failed:
+            failed.append(1)
+            raise OSError("disk hiccup")
+        real(self, recv_ns, raw)
+
+    monkeypatch.setattr(HourlyWriter, "write", flaky)
+
+    async def script(ws, n):
+        await ws.send(BBO)
+        await ws.wait_closed()
+
+    saved, gaps, n = run_against(tmp_path, script, 0.6)
+    assert n == 2 and saved == [BBO] and gaps[-1]["why"] == "error"
+
+
+def test_feed_lost_on_reconnect_is_retried_and_logged(tmp_path):
+    asked = []
+
+    async def script(ws, n):
+        await ws.send(BBO)
+        if n == 1:
+            return
+        sub = json.loads(await ws.recv())["subscription"]  # the recorder asks again
+        asked.append(sub)
+        reply = {"method": "subscribe", "subscription": sub}
+        await ws.send(json.dumps({"channel": "subscriptionResponse", "data": reply}))
+        await ws.wait_closed()
+
+    _, gaps, _ = run_against(tmp_path, script, 2.0, skip=("trades",), skip_from=2, confirm_s=0.2)
+    assert asked == [{"type": "trades", "coin": "ADA"}]
+    lost = [g for g in gaps if g.get("coin")]
+    assert [(g["coin"], g["why"]) for g in lost] == [("ADA", "trades refused")]
+    assert lost[0]["end"] > lost[0]["start"]
+
+
+def test_connections_are_marked_and_waits_grow(tmp_path):
+    async def script(ws, n):
+        return
+
+    _, _, n = run_against(tmp_path, script, 1.0)
+    marks = [x for d in tmp_path.glob("2*") for x in read_lines(d) if CONNECTED in x]
+    assert len(marks) == n
+    assert n <= 5  # waits of 0.05, 0.1, 0.2, 0.4: a steady 0.05 would give about 20
+
+
+def test_ping_is_sent(tmp_path):
+    got = []
+
+    async def script(ws, n):
+        await ws.send(BBO)
+        got.append(await ws.recv())
+        await ws.wait_closed()
+
+    run_against(tmp_path, script, 0.6, ping_s=0.1, silence_s=0.4)
+    assert json.loads(got[0]) == {"method": "ping"}
+
+
+def test_clock_stepping_back_does_not_hide_silence(tmp_path, monkeypatch):
+    now = [T0]
+    monkeypatch.setattr("skew.record.time.time_ns", lambda: now[0])
+
+    async def script(ws, n):
+        await ws.send(BBO)
+        await asyncio.sleep(0.1)
+        now[0] -= HOUR
+        await ws.wait_closed()
+
+    _, _, n = run_against(tmp_path, script, 1.0, silence_s=0.2)
+    assert n >= 2
+
+
+def test_damaged_file_and_gap_row_do_not_block_a_restart(tmp_path):
+    async def script(ws, n):
+        await ws.send(BBO)
+        await ws.wait_closed()
+
+    run_against(tmp_path, script, 0.3)
+    day = next(tmp_path.glob("2*"))
+    (day / "23-9999999999999999999.jsonl.gz.part").write_bytes(bytes(100))
+    with open(tmp_path / "gaps.jsonl", "a") as f:
+        f.write('{"start": 1, "en')
+    saved, gaps, _ = run_against(tmp_path, script, 0.3)
+    assert saved == [BBO, BBO] and len(gaps) == 2
 
 
 def test_low_disk_stops_cleanly(tmp_path):
@@ -221,7 +344,21 @@ def test_health_counts(tmp_path):
     assert h["messages"] == {"ADA": 3, "SOL": 1}
     assert h["gaps"] == 1 and h["gap_seconds"] == 20
     assert h["lag_ms_p50"] == 350 and h["negative_lag_share"] == 0.25
+    assert h["silent_minutes"] == {"ADA": 0.1, "SOL": 0.4}
     assert "98765" not in json.dumps(h)  # counts only, never prices
+
+
+def test_health_ignores_context_and_reports_late_quotes(tmp_path):
+    w = HourlyWriter(tmp_path)
+    w.write(T0, '{"channel":"connected"}')
+    w.write(T0, '{"channel":"activeAssetCtx","data":{"coin":"DOT","ctx":{}}}')
+    w.write(T0, TRADES)
+    w.write(T0 + S, quote("ADA", T0 + S, 7000))
+    w.write(T0 + S, quote("ADA", T0 + S, 100))
+    w.close()
+    h = health(tmp_path, T0 // 1000, T0 // 1000 + 2_000_000)
+    assert h["messages"] == {"ADA": 2}
+    assert h["lag_ms_p50"] == 100 and h["late_share"] == 0.5
 
 
 def test_health_counts_only_the_window(tmp_path):

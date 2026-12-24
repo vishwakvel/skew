@@ -15,17 +15,20 @@ from typing import Literal
 
 import polars as pl
 
-from skew.record import read_lines
+from skew.record import read_gaps, read_lines
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 FIRST_RECORDED_DAY = date(2026, 12, 24)
-REPLAY_US = 5_000_000  # on connect the server resends old trades; nothing live is this late
+REPLAY_US = 5_000_000  # history has no connection markers, so later than this counts as resent
+SILENCE_US = 10_000_000
+DAY_US = 86_400_000_000
 HARMLESS = {"repeat", "replayed"}  # caused by reconnecting, no data is lost
 
 QUOTES = {"ts": pl.Int64, "recv": pl.Int64}
 QUOTES |= dict.fromkeys(("bid_px", "bid_sz", "ask_px", "ask_sz"), pl.Float64)
 TRADES = {"ts": pl.Int64, "recv": pl.Int64, "side": pl.Int8, "px": pl.Float64, "sz": pl.Float64}
 TRADES |= dict.fromkeys(("tid", "maker", "taker"), pl.String)
+RAW_TRADES = TRADES | {"replay": pl.Boolean}
 
 
 @cache
@@ -51,7 +54,7 @@ def legal_price(px: float, sz_decimals: int, side: int) -> float:
     """Round away from the mid: up for an ask (side=+1), down for a bid (side=-1)."""
     tick = tick_size(px, sz_decimals)
     n = px / tick
-    n = math.ceil(n - 1e-9 * n) if side > 0 else math.floor(n + 1e-9 * n)
+    n = math.ceil(n - 1e-12 * n) if side > 0 else math.floor(n + 1e-12 * n)
     if n <= 0:
         raise ValueError(f"{px} is below the smallest legal price")
     return round(n * tick, -round(math.log10(tick)))
@@ -67,7 +70,7 @@ def check_access(coin: str, day: date, reason: str | None = None, root: Path = P
         return
     if coin not in coins["held_out"]:
         raise KeyError(coin)
-    if not reason:
+    if not (reason and reason.strip()):
         raise PermissionError(f"{coin} is held out: give a reason to read it")
     if day >= FIRST_RECORDED_DAY and not (root / "exams/freeze.json").exists():
         raise PermissionError(f"{coin} on {day} is final-test data and nothing is frozen yet")
@@ -104,10 +107,10 @@ def clean_quotes(df: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, int]]:
 
 
 def clean_trades(df: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, int]]:
-    replayed = pl.col("recv") - pl.col("ts") > REPLAY_US
     repeat = ~pl.col("tid").is_first_distinct()
-    rules = [("empty", _empty("px", "sz")), ("replayed", replayed), ("repeat", repeat)]
-    return _drop(df, [*rules, _OUT_OF_ORDER])
+    rules = [("empty", _empty("px", "sz")), ("replayed", pl.col("replay")), ("repeat", repeat)]
+    df, dropped = _drop(df, [*rules, _OUT_OF_ORDER])
+    return df.drop("replay"), dropped
 
 
 def is_usable(rows: int, dropped: dict[str, int]) -> bool:
@@ -124,13 +127,16 @@ class Day:
     quotes: pl.DataFrame
     trades: pl.DataFrame
     dropped: dict[str, dict[str, int]]
-    usable: bool
+    usable: bool  # says nothing about missing time: check `gaps`
+    gaps: list[tuple[int, int]]  # stretches with no recording, any window touching one is out
 
 
-def parse_live(lines: Iterable[str], coin: str) -> tuple[pl.DataFrame, pl.DataFrame]:
+def _parse_live(lines: Iterable[str], coin: str) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Turn recorded lines into tables. Any change in the message format raises."""
-    quotes, trades, tag = [], [], f'"coin":"{coin}"'
+    quotes, trades, tag, fresh = [], [], f'"coin":"{coin}"', False
     for line in lines:
+        if '"channel":"connected"' in line:
+            fresh = True  # the first trades message after this is old trades being resent
         if tag not in line:
             continue
         recv, raw = line.split(" ", 1)
@@ -146,10 +152,11 @@ def parse_live(lines: Iterable[str], coin: str) -> tuple[pl.DataFrame, pl.DataFr
                 side = {"B": 1, "A": -1}[t["side"]]
                 people = (seller, buyer) if side > 0 else (buyer, seller)
                 row = (t["time"] * 1000, recv, side, float(t["px"]), float(t["sz"]))
-                trades.append((*row, str(t["tid"]), *people))
+                trades.append((*row, str(t["tid"]), *people, fresh))
+            fresh = False
     return (
         pl.DataFrame(quotes, schema=QUOTES, orient="row"),
-        pl.DataFrame(trades, schema=TRADES, orient="row"),
+        pl.DataFrame(trades, schema=RAW_TRADES, orient="row"),
     )
 
 
@@ -162,14 +169,44 @@ def _tardis(coin: str, day: date, root: Path) -> tuple[pl.DataFrame, pl.DataFram
     quotes = pl.read_csv(path, infer_schema=False).rename(times | names)
     quotes = quotes.select(pl.col(c).cast(t) for c, t in QUOTES.items())
     if btc:
-        return quotes, pl.DataFrame(schema=TRADES)
+        return quotes, pl.DataFrame(schema=RAW_TRADES)
     trades = pl.read_csv(base / "trades" / name, infer_schema=False)
     trades = trades.rename(times | {"price": "px", "amount": "sz", "id": "tid"}).with_columns(
         pl.col("side").replace_strict({"buy": 1, "sell": -1}, return_dtype=pl.Int8),
         maker=pl.lit(None, pl.String),
         taker=pl.lit(None, pl.String),
     )
-    return quotes, trades.select(pl.col(c).cast(t) for c, t in TRADES.items())
+    trades = trades.select(pl.col(c).cast(t) for c, t in TRADES.items())
+    return quotes, trades.with_columns(replay=pl.col("recv") - pl.col("ts") > REPLAY_US)
+
+
+def _note_gaps(lines: Iterable[str], day: date, gaps: list[tuple[int, int]]) -> Iterable[str]:
+    """Pass lines through, adding every silent stretch of the UTC day to `gaps`."""
+    midnight = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()) * 1_000_000
+    last = midnight
+    for line in lines:
+        now = int(line.split(" ", 1)[0]) // 1000
+        if now - last > SILENCE_US:
+            gaps.append((last, now))
+        last = max(last, now)
+        yield line
+    if midnight + DAY_US - last > SILENCE_US:
+        gaps.append((last, midnight + DAY_US))
+
+
+def _live(coin: str, day: date, root: Path) -> tuple[pl.DataFrame, pl.DataFrame, list]:
+    base = root / "data/live"
+    if not (base / str(day)).is_dir():
+        raise FileNotFoundError(base / str(day))
+    gaps: list[tuple[int, int]] = []
+    # ponytail: rereads the whole day for each coin; split by coin if training needs it faster
+    quotes, trades = _parse_live(_note_gaps(read_lines(base / str(day)), day, gaps), coin)
+    midnight = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()) * 1_000_000
+    for g in read_gaps(base):
+        inside = g["start"] < midnight + DAY_US and g["end"] > midnight
+        if inside and g.get("coin", coin) == coin:
+            gaps.append((g["start"], g["end"]))
+    return quotes, trades, sorted(set(gaps))
 
 
 def load_day(
@@ -180,17 +217,18 @@ def load_day(
     root: Path = Path("."),
 ) -> Day:
     check_access(coin, day, reason, root)
-    if source == "tardis":
-        raw_quotes, raw_trades = _tardis(coin, day, root)
-    else:
-        folder = root / f"data/live/{day}"
-        if not folder.is_dir():
-            raise FileNotFoundError(folder)
-        # ponytail: rereads the whole day for each coin; split by coin if training needs it faster
-        raw_quotes, raw_trades = parse_live(read_lines(folder), coin)
+    gaps: list[tuple[int, int]] = []
+    match source:
+        case "tardis":
+            raw_quotes, raw_trades = _tardis(coin, day, root)
+        case "live":
+            raw_quotes, raw_trades, gaps = _live(coin, day, root)
+        case _:
+            raise ValueError(f"unknown source {source!r}")
     quotes, dq = clean_quotes(raw_quotes)
     trades, dt = clean_trades(raw_trades)
+    signal_only = coin == "BTC" and source == "tardis"
     usable = is_usable(len(raw_quotes), dq) and (
-        is_usable(len(raw_trades), dt) or (coin == "BTC" and source == "tardis")
+        signal_only or (len(trades) > 0 and is_usable(len(raw_trades), dt))
     )
-    return Day(quotes, trades, {"quotes": dq, "trades": dt}, usable)
+    return Day(quotes, trades, {"quotes": dq, "trades": dt}, usable, gaps)
