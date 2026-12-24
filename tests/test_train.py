@@ -1,0 +1,118 @@
+import itertools
+import math
+
+import pytest
+import torch
+from torch import nn
+
+import skew.train as train
+from skew.agent import Agent
+from skew.sim import Market
+from skew.train import Plan
+from tests.test_sim import RULE
+
+
+class NoValue(nn.Module):
+    def forward(self, x):
+        return torch.zeros(*x.shape[:-1], 1)
+
+
+QUOTES, SWITCHES = [1.0, 1.0, 0, 0, 0], [0, 0, 1.0, 1.0, 1.0]
+
+
+def brute_force(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=12, h=0.04):
+    """Move our answers by h both ways on the same games, and measure what happens."""
+    slopes = []
+    for seed in seeds:
+        ends = []
+        for way in (1, -1):
+            moved = Agent(seed=0)
+            moved.load_state_dict(agent.state_dict())
+            moved.start += way * h * torch.tensor(what)
+            m = Market(games, kinds, seed=seed, rival_rule=RULE)
+            plan = Plan(chunk=steps, jiggle=jiggle)
+            with torch.no_grad():
+                r = train.rollout(
+                    moved, NoValue(), m, None, plan, torch.Generator().manual_seed(seed + 10**6)
+                )
+            ends.append(r.rewards.sum(0) * train.REWARD_UNIT)
+        slopes.append((ends[0] - ends[1]) / (2 * h))
+    x = torch.cat(slopes)
+    return x.mean().item(), (x.std() / len(x) ** 0.5).item()
+
+
+def from_trainer(agent, kinds, jiggle, seeds, what=QUOTES, games=40_000, steps=12):
+    got = []
+    for seed in seeds:
+        shift = torch.zeros((), requires_grad=True)
+        start = agent.start.clone()
+        agent.start = start + shift * torch.tensor(what)
+        m = Market(games, kinds, seed=seed, rival_rule=RULE)
+        plan = Plan(chunk=steps, jiggle=jiggle, discount=1.0, smooth=1.0)
+        r = train.rollout(agent, NoValue(), m, None, plan, torch.Generator().manual_seed(seed + 10**6))
+        (g,) = torch.autograd.grad(train.objective(r, plan), shift)
+        got.append(g.item() * steps * train.REWARD_UNIT)
+        agent.start = start
+    x = torch.tensor(got)
+    return x.mean().item(), (x.std() / len(x) ** 0.5).item()
+
+
+@pytest.mark.parametrize(
+    "kinds, jiggle, what, h",
+    [
+        (("static",), 0.0, QUOTES, 0.04),
+        (("static",), 0.0, SWITCHES, 0.3),
+        (("static",), 0.1, QUOTES, 0.04),
+        (("static",), 0.1, SWITCHES, 0.3),
+        (("undercut", "grudge"), 0.1, QUOTES, 0.04),
+    ],
+)
+def test_gradient_matches_brute_force(kinds, jiggle, what, h):
+    agent = Agent(seed=0)
+    true, e1 = brute_force(agent, kinds, jiggle, range(4), what, h=h)
+    ours, e2 = from_trainer(agent, kinds, jiggle, range(10, 18), what)
+    assert abs(true - ours) < 4 * math.hypot(e1, e2) + 0.02 * abs(true), (true, e1, ours, e2)
+
+
+def test_advantages_by_hand():
+    r, v = torch.tensor([[1.0], [2.0]]), torch.tensor([[0.5], [1.0], [4.0]])
+    # last: 2 + .5*4 - 1 = 3; first: 1 + .5*1 - .5 + .5*.5*3 = 1.75
+    assert train.advantages(r, v, 0.5, 0.5).flatten().tolist() == [1.75, 3.0]
+
+
+SMALL = dict(games=32, steps=20, chunk=10, episodes=6, checks=6, critic_first=1)
+
+
+def test_collapse_goes_back_to_the_best_version(monkeypatch, tmp_path):
+    seen, scores = [], iter([10.0, 11.0, 2.0, 10.9, 10.8, 10.7])
+    monkeypatch.setattr(
+        train, "check", lambda a, *_: (seen.append(a.out.bias.detach().clone()), next(scores))[1]
+    )
+    a = train.train(Plan(seed=1, **SMALL), tmp_path / "a.pt")
+    assert torch.equal(a.out.bias, seen[1])  # the 11.0 version is returned
+    assert "went back" in (tmp_path / "a.jsonl").read_text()
+
+
+def test_three_collapses_stop_training(monkeypatch, tmp_path):
+    scores = iter([10.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    monkeypatch.setattr(train, "check", lambda *_: next(scores))
+    with pytest.raises(train.Diverged):
+        train.train(Plan(seed=1, **SMALL), tmp_path / "a.pt")
+
+
+def test_same_seed_same_agent(monkeypatch, tmp_path):
+    rising = itertools.count()
+    monkeypatch.setattr(train, "check", lambda *_: next(rising))  # so the last version is kept
+    a, b = (train.train(Plan(seed=5, jiggle=0.1, **SMALL), tmp_path / f"{k}.pt") for k in "ab")
+    assert torch.equal(a.out.weight, b.out.weight)
+    assert not torch.equal(a.out.weight, Agent(seed=5).out.weight)
+
+
+def test_real_cash_matches_the_score():
+    n, a = 40_000, Agent(seed=0)
+    m, maker, total = Market(n, ("static", "match", "generated"), seed=2), a.maker(), 0.0
+    with torch.no_grad():
+        for _ in range(60):
+            total = total + m.step(maker(m.view()))
+    gap = m.realised() - total
+    assert abs(gap.mean()) < 3.5 * gap.std() / n**0.5
