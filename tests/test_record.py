@@ -4,7 +4,7 @@ import json
 import pytest
 from websockets.asyncio.server import serve
 
-from skew.record import ContextThrottle, HourlyWriter, read_lines, record
+from skew.record import ContextThrottle, HourlyWriter, health, read_lines, record
 
 HOUR = 3_600_000_000_000
 T0 = 1798135200_000000000  # 2026-12-24 18:00 UTC
@@ -193,3 +193,44 @@ def test_second_recorder_is_refused(tmp_path):
 
     saved, _, _ = run_against(tmp_path, script, 0.4)
     assert saved == [BBO]
+
+
+# --- health check ---
+
+S = 1_000_000_000
+
+
+def quote(coin, recv_ns, lag_ms):
+    ts = recv_ns // 1_000_000 - lag_ms
+    side = '{"px":"98765.4","sz":"1","n":1}'
+    return f'{{"channel":"bbo","data":{{"coin":"{coin}","time":{ts},"bbo":[{side},{side}]}}}}'
+
+
+def make_recording(root):
+    w = HourlyWriter(root)
+    for coin, at, lag in [("SOL", 0, 300), ("ADA", 1, 400), ("ADA", 21, 500), ("ADA", 22, -10)]:
+        w.write(T0 + at * S, quote(coin, T0 + at * S, lag))
+    w.close()
+    gap = {"start": T0 // 1000 + 1_000_000, "end": T0 // 1000 + 21_000_000, "why": "silence"}
+    (root / "gaps.jsonl").write_text(json.dumps(gap) + "\n")
+
+
+def test_health_counts(tmp_path):
+    make_recording(tmp_path)
+    h = health(tmp_path, T0 // 1000, T0 // 1000 + 25_000_000)
+    assert h["messages"] == {"ADA": 3, "SOL": 1}
+    assert h["gaps"] == 1 and h["gap_seconds"] == 20
+    assert h["lag_ms_p50"] == 350 and h["negative_lag_share"] == 0.25
+    assert "98765" not in json.dumps(h)  # counts only, never prices
+
+
+def test_health_counts_only_the_window(tmp_path):
+    make_recording(tmp_path)
+    h = health(tmp_path, T0 // 1000 + 11_000_000, T0 // 1000 + 21_500_000)
+    assert h["messages"] == {"ADA": 1} and h["gap_seconds"] == 10
+
+
+def test_health_notices_a_dead_recorder(tmp_path):
+    make_recording(tmp_path)
+    h = health(tmp_path, T0 // 1000, T0 // 1000 + 122_000_000)
+    assert h["gaps"] == 2 and h["gap_seconds"] == 120  # 20 logged, then 100 of nothing

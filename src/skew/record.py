@@ -15,10 +15,13 @@ import signal
 import sys
 import time
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterator
+from concurrent.futures import ProcessPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -26,6 +29,7 @@ URL = "wss://api.hyperliquid.xyz/ws"
 FEEDS = ("bbo", "trades", "activeAssetCtx")
 MARKET = ("bbo", "trades")
 SEC = 1_000_000_000
+HOUR_US = 3_600_000_000
 WARN_GB, STOP_GB = 20, 10
 log = logging.getLogger("skew.record")
 
@@ -65,8 +69,12 @@ class HourlyWriter:
         self._file = self._hour = None
 
 
+def _began_ns(path: Path) -> int:
+    return int(path.name.split("-")[1].split(".")[0])
+
+
 def _files(day_dir: Path) -> list[Path]:
-    return sorted(day_dir.glob("*.jsonl.gz*"), key=lambda p: int(p.name.split("-")[1].split(".")[0]))
+    return sorted(day_dir.glob("*.jsonl.gz*"), key=_began_ns)
 
 
 def _read_file(path: Path) -> Iterator[str]:
@@ -227,6 +235,64 @@ async def record(
             recorder.writer.close()
 
 
+def _count(path: Path, start_us: int, end_us: int) -> tuple[Counter, np.ndarray, int]:
+    messages, lags, last = Counter(), [], 0
+    for line in _read_file(path):
+        recv, raw = line.split(" ", 1)
+        recv = int(recv) // 1000
+        if not start_us <= recv <= end_us:
+            continue
+        msg = json.loads(raw)
+        data = msg["data"][0] if msg["channel"] == "trades" else msg["data"]
+        messages[data["coin"]] += 1
+        if msg["channel"] in MARKET:
+            last = recv
+        if msg["channel"] == "bbo":
+            lags.append(recv / 1000 - data["time"])
+    return messages, np.array(lags), last
+
+
+def health(root: Path, start_us: int, end_us: int) -> dict:
+    """How complete a stretch of recording is. Reports counts and delays, never prices."""
+    paths = [p for day in sorted(root.glob("????-??-??")) for p in _files(day)]
+    paths = [p for p in paths if start_us // HOUR_US <= _began_ns(p) // 1000 // HOUR_US <= end_us // HOUR_US]
+    with ProcessPoolExecutor(4) as pool:
+        n = len(paths)
+        parts = list(pool.map(_count, paths, [start_us] * n, [end_us] * n))
+    lags = np.concatenate([p[1] for p in parts] or [np.array([])])
+    lags = lags[lags < 5000]  # quiet coins resend an old quote on connect
+    rows = [json.loads(x) for x in (root / "gaps.jsonl").read_text().splitlines()]
+    spans = [(max(g["start"], start_us), min(g["end"], end_us)) for g in rows]
+    last = max([p[2] for p in parts] or [0]) or start_us
+    if end_us - last > 10_000_000 and not any(a <= last < b for a, b in spans):
+        spans.append((last, end_us))  # a stopped recorder cannot log its own silence
+    spans = [(a, b) for a, b in spans if b > a]
+    hours = (end_us - start_us) / 3.6e9
+    return {
+        "hours": hours,
+        "gaps": len(spans),
+        "gap_seconds": sum(b - a for a, b in spans) / 1e6,
+        "messages": dict(sorted(sum((p[0] for p in parts), Counter()).items())),
+        "lag_ms_p50": float(np.median(lags)) if len(lags) else None,
+        "lag_ms_p99": float(np.quantile(lags, 0.99)) if len(lags) else None,
+        "negative_lag_share": float((lags < 0).mean()) if len(lags) else None,
+        "gb_per_day": sum(p.stat().st_size for p in paths) / 1e9 * 24 / hours,
+        "free_gb": shutil.disk_usage(root).free / 1e9,
+    }
+
+
+def _check_cli(root: Path, hours: float) -> None:
+    now = time.time_ns() // 1000
+    first = json.loads((root / "gaps.jsonl").read_text().splitlines()[0])["end"]
+    result = health(root, max(first, now - int(hours * 3.6e9)), now)
+    messages = result.pop("messages")
+    for name, value in result.items():
+        print(f"{name:20} {value if value is None else round(value, 3)}")
+    missing = set(json.loads(Path("configs/coins.json").read_text())["recorded"]) - set(messages)
+    print(f"{'coins seen':20} {len(messages)}, missing: {sorted(missing) or 'none'}")
+    print(f"{'quietest':20} {sorted(messages.items(), key=lambda kv: kv[1])[:5]}")
+
+
 async def _run_cli(root: Path) -> None:
     coins = json.loads(Path("configs/coins.json").read_text())["recorded"]
     stop = asyncio.Event()
@@ -238,6 +304,10 @@ async def _run_cli(root: Path) -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    if sys.argv[1:2] != ["run"]:
-        sys.exit("usage: python -m skew.record run [folder]")
-    asyncio.run(_run_cli(Path(sys.argv[2] if len(sys.argv) > 2 else "data/live")))
+    match sys.argv[1:]:
+        case ["run", *rest]:
+            asyncio.run(_run_cli(Path(rest[0] if rest else "data/live")))
+        case ["check", *rest]:
+            _check_cli(Path("data/live"), float(rest[0]) if rest else 24)
+        case _:
+            sys.exit("usage: python -m skew.record run [folder] | check [hours]")
