@@ -22,3 +22,17 @@ Paper trading only: no wallets, keys or orders.
 ```
 uv run pytest
 ```
+
+## Record live data
+
+Saves public prices, trades and funding for 65 coins, all day. Run from the project folder:
+
+```
+mkdir -p data/live
+nohup caffeinate -is .venv/bin/python -m skew.record run >> data/live/recorder.log 2>&1 &   # start
+tail data/live/recorder.log                                                                  # look
+pkill -INT -f "skew.record run"                                                              # stop
+```
+
+It reconnects by itself and logs every gap in `data/live/gaps.jsonl`. It does not survive a
+restart or a closed laptop lid, so start it again after either.
