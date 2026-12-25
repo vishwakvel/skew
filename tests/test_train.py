@@ -124,6 +124,15 @@ def test_population_keeps_the_most_harmful():
     assert not (p.rows[2:, None] == worst).all(-1).any() and p.met.sum() == 0
 
 
+def test_population_remembers_who_did_the_harm():
+    p, m = train.Population(torch.Generator().manual_seed(0), size=4), Market(100, ("static",), seed=1)
+    p.join(m, 0.5)
+    p.record(m, torch.where(p.who == 2, -30.0, 10.0))
+    worst = p.rows[2].clone()
+    p.evolve()
+    assert torch.equal(p.rows[0], worst)
+
+
 def test_attack_training_seats_attackers_and_starts_from_a_saved_agent(monkeypatch, tmp_path):
     seated, real = [], Market.seat_guest
     monkeypatch.setattr(
@@ -140,7 +149,7 @@ def test_attack_training_seats_attackers_and_starts_from_a_saved_agent(monkeypat
 def test_attack_training_keeps_the_latest_sound_version(monkeypatch, tmp_path):
     """Its normal score may slip a little: the point is what it learned about attackers."""
     train.train(Plan(seed=1, **SMALL), tmp_path / "first.pt")
-    seen, scores = [], iter([10.0, 11.0, 10.5, 10.4, 10.3, 2.0])
+    seen, scores = [], iter([10.0, 11.0, 10.9, 10.8, 10.7, 10.0])  # the last costs over 5%
     monkeypatch.setattr(
         train, "check", lambda a, *_: (seen.append(a.out.bias.detach().clone()), next(scores))[1]
     )

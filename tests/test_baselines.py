@@ -1,8 +1,10 @@
+import dataclasses
 import math
 
 import pytest
 import torch
 
+from skew.baselines import gated_rule, tuned_rule
 from skew.baselines import SPECS, avellaneda_stoikov, back_off, glft, tune
 from skew.rivals import TRAINING
 from skew.sim import Market, play
@@ -118,3 +120,17 @@ def test_saved_settings_are_complete_and_settled():
         assert tries[0]["score"] == max(t["score"] for t in tries)
         assert len(tries[0]["settings"]) == len(spec.start)
     assert set(best_makers()) == {*SPECS, "back_off"}
+
+
+def test_gated_rule_stops_when_rivals_are_far_cheaper_or_jumps_are_common():
+    n = 3
+    m = Market(n, ("static",), seed=1)
+    settings = torch.cat([SPECS["rule"].start, torch.tensor([0.7, 0.3, 0.0, 0.0, 0.1])])
+    level = lambda best, jumps: dataclasses.replace(
+        m.view(), best=torch.full((n, 2), best), jump_size=torch.full((n,), jumps), inv=torch.zeros(n)
+    )
+    q = lambda v: gated_rule(settings)(v)
+    calm, plain = level(0.6, 0.1), tuned_rule(settings[:12])
+    assert torch.equal(q(calm).ask, plain(calm).ask) and (q(calm).ask_off < 0).all()
+    assert (q(level(-0.6, 0.1)).ask_off > 5).all() and (plain(level(-0.6, 0.1)).ask_off < 0).all()
+    assert (q(level(0.6, 3.0)).bid_off > q(calm).bid_off).all()

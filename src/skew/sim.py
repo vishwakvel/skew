@@ -20,6 +20,7 @@ from skew.views import CAP, Quote, View
 
 DEALERS = 4
 HEDGE_COST = 0.7
+LOWEST_QUOTE = -0.3  # rivals may give away this much per trade, and no more
 WIDE = 1.5  # what "no other dealer is quoting" looks like
 MARKETS = CONFIGS / "markets_train.json"
 
@@ -164,7 +165,7 @@ class Market:
             q = self.guest(self.view(1))
             guest = torch.where(self.guest_seat[:, None], torch.stack([q.ask, q.bid], 1), quotes[:, 0])
             quotes = torch.cat([guest[:, None], quotes[:, 1:]], 1)
-        return quotes.clamp(-0.3, 4)
+        return quotes.clamp(LOWEST_QUOTE, 4)
 
     def _decide(self, logit: Tensor, possible: Tensor | bool = True) -> Tensor:
         """Sample a yes/no choice and add its log-probability."""

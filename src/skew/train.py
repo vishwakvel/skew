@@ -5,6 +5,7 @@ Random events (who trades, who is picked off) use the score-function method. A c
 hidden facts judges the future. It exists only here: the agent never sees what it sees.
 
     python -m skew.train agents/name.pt '{"seed": 1, "episodes": 300}'
+    python -m skew.train recipe SEED FOLDER
 """
 
 import copy
@@ -32,6 +33,7 @@ KINDS = sorted(c.__name__ for c in RIVALS.values())
 MAX_ROLLBACKS = 3
 ATTACK_WIDTH = 1.5 * SPECS["rule"].width  # attackers look further afield than makers do
 EVOLVE_EVERY = 8  # episodes
+NORMAL_LOSS = 0.05  # attack training may cost this share of the normal score, and no more
 
 
 class Diverged(RuntimeError):
@@ -246,8 +248,8 @@ def train(plan: Plan, path: Path) -> Agent:
             score = check(agent, plan, rule)
             note(episode=i + 1, minutes=round((time.monotonic() - began) / 60, 1), score=round(score, 2))
             sound = score > best - max(3.0, 0.25 * abs(best))  # false for "not a number"
-            if score > best or (attackers and sound):  # attack training may cost a little normal score
-                best, kept = max(best, score), copy.deepcopy(agent.state_dict())
+            if score > best or (attackers and score >= (1 - NORMAL_LOSS) * best):
+                best, kept, kept_score = max(best, score), copy.deepcopy(agent.state_dict()), score
             elif not sound:
                 rollbacks += 1
                 note(went_back_to=round(best, 2), rollbacks=rollbacks, why="went back after a collapse")
@@ -260,16 +262,28 @@ def train(plan: Plan, path: Path) -> Agent:
                 slow, opt = slow / 2, new_opt()
     agent.load_state_dict(kept)
     save(agent, path)
-    note(done=True, best=round(best, 2))
+    note(done=True, kept=round(kept_score, 2))
     log.close()
     return agent
 
 
+def follow_recipe(seed: int, folder: Path) -> None:
+    """A final agent, trained the locked way: first against ordinary rivals, then attackers too."""
+    recipe = json.loads((CONFIGS / "recipe.json").read_text())
+    base, final = folder / f"base_{seed}.pt", folder / f"final_{seed}.pt"
+    train(Plan(seed=seed, **recipe["base"]), base)
+    train(Plan(seed=seed + recipe["attack_seed_offset"], begin=str(base), **recipe["attack"]), final)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    settings = json.loads(sys.argv[2])
-    if "rivals" in settings:
-        settings["rivals"] = tuple(settings["rivals"])
     torch.set_num_threads(int(os.environ.get("THREADS", 2)))
-    train(Plan(**settings), Path(sys.argv[1]))
+    match sys.argv[1:]:
+        case ["recipe", seed, folder]:
+            follow_recipe(int(seed), Path(folder))
+        case [path, settings]:
+            settings = json.loads(settings)
+            if "rivals" in settings:
+                settings["rivals"] = tuple(settings["rivals"])
+            train(Plan(**settings), Path(path))
+        case _:
+            sys.exit(__doc__)

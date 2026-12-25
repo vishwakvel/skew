@@ -1,0 +1,5 @@
+{
+ "base": {"episodes": 500, "games": 1024},
+ "attack": {"episodes": 150, "games": 640, "lr": 0.0005, "attack_share": 0.35},
+ "attack_seed_offset": 100
+}

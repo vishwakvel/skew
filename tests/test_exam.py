@@ -6,6 +6,7 @@ import torch
 
 from skew import exam
 from skew.agent import Agent, save
+from skew.attack import fixed_attack
 from skew.data import check_access
 
 KINDS = [f"k{i}" for i in range(8)]
@@ -83,12 +84,23 @@ def test_order_is_enforced(project):
         exam.lock(project, "agents")
 
 
-def test_opens_only_once(project):
+def test_a_crashed_attempt_can_resume_but_a_finished_one_cannot(project):
     exam.lock(project, "code")
     exam.lock(project, "agents")
-    exam.start(project)
+    path = exam.start(project)
+    opened = path.read_text()
+    assert exam.start(project).read_text() == opened
+    path.write_text(json.dumps(json.loads(opened) | {"main": {}}))
     with pytest.raises(FileExistsError):
         exam.start(project)
+
+
+def test_another_torch_version_is_a_change(project, monkeypatch):
+    exam.lock(project, "code")
+    exam.lock(project, "agents")
+    monkeypatch.setattr(exam, "VERSIONS", exam.VERSIONS | {"torch": "0.1"})
+    with pytest.raises(exam.Changed, match="torch"):
+        exam.verify(project)
 
 
 def test_locking_does_not_unlock_live_recordings(project):
@@ -106,26 +118,66 @@ def test_makers_meet_identical_games():
     assert len(scores["a"]["match"].coin.unique()) > 30
 
 
-def test_a_small_rehearsal_runs_end_to_end(tmp_path):
-    for kind in ("base", "final"):
-        for s in (1, 2):
-            save(Agent(seed=s), tmp_path / f"{kind}_{s}.pt")
-    small = exam.Sizes(games=60, searches=(("rule", 1),), victims=1, rounds=1, episodes=1)
-    out = exam.sit(tmp_path, ("static", "match", "shy"), exam.MARKETS, seed=1, sizes=small, workers=2)
-    assert set(out["main"]["scores"]) >= {
-        "final_1",
-        "final_2",
-        "base_1",
-        "rule_0",
-        "glft_0",
-        "as_0",
-        "fixed_0",
-    }
-    assert set(out["main"]["scores"]["final_1"]) == {"static", "match", "shy"}
-    assert len(out["main"]["verdict"]["lead_by_seed"]) == 2
-    assert [a["victim"] for a in out["attack"]["searches"]] == [
-        "final_1",
-        out["main"]["best_versions"]["rule"],
-        "hardened_rule_0",
-    ]
-    json.dumps(out)
+def test_missing_or_wrong_pieces_are_noticed_before_the_attempt(tmp_path):
+    with pytest.raises(exam.Changed):
+        exam.check_markets(tmp_path / "none.json")
+    with pytest.raises(exam.Changed):
+        exam.check_markets(exam.MARKETS)  # training coins
+    for s in (1, 2):
+        save(Agent(seed=s), tmp_path / f"base_{s}.pt")
+        save(Agent(seed=s + 10), tmp_path / f"final_{s}.pt")
+    exam.check_agents(tmp_path, ("static",), exam.MARKETS, pairs=2)
+    with pytest.raises(exam.Changed, match="pairs"):
+        exam.check_agents(tmp_path, ("static",), exam.MARKETS)
+    save(Agent(seed=1), tmp_path / "final_2.pt")
+    with pytest.raises(exam.Changed, match="identical"):
+        exam.check_agents(tmp_path, ("static",), exam.MARKETS, pairs=2)
+
+
+def test_bad_numbers_never_pass():
+    with pytest.raises(ValueError):
+        exam.attack_verdict([[1.0, float("nan")]], [15.0], [15.0])
+    assert exam.attack_verdict([[1.0, None]], [15.0], [15.0])["passed"]
+    losing = exam.verdict(table(*[[-3] * 8] * 5), table([-1] * 8))
+    assert losing["lead"] > 0 and not losing["passed"]
+
+
+def different(seed, wider):
+    a = Agent(seed=seed)
+    with torch.no_grad():
+        a.out.bias.view(-1, 5)[:, :2] = 2 * wider  # each agent quotes at its own distance
+    return a
+
+
+def test_the_whole_exam_on_a_small_scale(tmp_path):
+    """Every number in the report must belong to the maker, rival type and coins it is filed under."""
+    agents = {f"{k}_{s}": different(s, w) for k, s, w in
+              (("base", 1, 0.0), ("base", 2, 0.1), ("final", 1, 0.3), ("final", 2, 0.5))}  # fmt: skip
+    for name, a in agents.items():
+        save(a, tmp_path / f"{name}.pt")
+    few = tmp_path / "markets.json"  # not the usual coins
+    all_coins = json.loads(exam.MARKETS.read_text())
+    few.write_text(json.dumps({c: all_coins[c] for c in list(all_coins)[5:8]}))
+    small = exam.Sizes(games=60, searches=(("give away", 0),), victims=2)
+    kinds, journal = ("static", "match"), tmp_path / "jobs.jsonl"
+    out = exam.sit(tmp_path, kinds, few, 1, journal, small, workers=2)
+    average = {}
+    for name, a in agents.items():
+        direct = [exam._score(a.maker(), (k,), 60, 1 + i, few).mean for i, k in enumerate(kinds)]
+        row = out["main"]["table"][name]
+        assert [row[k]["mean"] for k in kinds] == pytest.approx(direct, rel=1e-4)
+        assert set(row["static"]["by_coin"]) == set(list(all_coins)[5:8])
+        average[name] = sum(direct) / 2
+    lost = max(1 - average[f"final_{s}"] / average[f"base_{s}"] for s in (1, 2))
+    assert out["attack"]["verdict"]["most_lost"] == pytest.approx(lost, rel=1e-3)
+    for row in out["attack"]["searches"][:2]:
+        assert row["score"] == pytest.approx(
+            fixed_attack(agents[row["victim"]].maker, few).victim_score, rel=1e-3
+        )
+    assert len({r["score"] for r in out["attack"]["searches"][:2]}) == 2
+
+    # picked up again after a crash: finished jobs are not repeated, missing ones are
+    lines = journal.read_text().splitlines()
+    journal.write_text("\n".join(lines[:-3]) + "\n")
+    assert exam.sit(tmp_path, kinds, few, 1, journal, small, workers=2) == out
+    assert sorted(journal.read_text().splitlines()) == sorted(lines)

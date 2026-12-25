@@ -9,7 +9,7 @@ import math
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import torch
 from torch import Tensor
@@ -88,6 +88,21 @@ def tuned_rule(p: Tensor) -> Maker:
     return quote
 
 
+def gated_rule(p: Tensor) -> Maker:
+    """The tuned rule, which also stops quoting a side that trails the best rival by too much.
+    The patience shrinks when jumps, impact or moves are large, and on the side that adds inventory."""
+    base = tuned_rule(p[..., :12])
+
+    def quote(v: View) -> Quote:
+        c, q = _columns(p[..., 12:], v), base(v)
+        patience = c[0] - c[1] * v.jump_size - c[2] * v.impact - c[3] * (v.move - 1.5)
+        trail = lambda ours, side, lean: 20 * (ours - v.best[..., side] - patience - lean * v.inv)
+        ask_off = torch.maximum(q.ask_off, trail(q.ask, 0, c[4]))
+        return replace(q, ask_off=ask_off, bid_off=torch.maximum(q.bid_off, trail(q.bid, 1, -c[4])))
+
+    return quote
+
+
 def back_off() -> Maker:
     """Quote nothing and hedge whatever is held."""
 
@@ -119,6 +134,12 @@ SPECS = {
         torch.tensor([0.2, 0.2, 0.2, 0.2, 0.08, 0.5, 0.1, 0.3, 1.2, 1.2, 0.3, 0.8]),
     ),
 }
+_RULE = SPECS["rule"]
+SPECS["gated"] = Spec(
+    gated_rule,
+    torch.cat([_RULE.start, torch.tensor([0.7, 0.3, 0.0, 0.0, 0.1])]),
+    torch.cat([_RULE.width, torch.tensor([0.4, 0.4, 0.3, 0.15, 0.1])]),
+)
 
 
 # --- tuning ---
@@ -220,6 +241,22 @@ def main() -> None:
         _search_again(pool, rival, found)
 
 
+def tune_gated() -> None:
+    """Start from each of the four best tuned rules, then twice more from the winner."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    path = CONFIGS / "rules.json"
+    rules = json.loads(path.read_text())
+    gate, rival = SPECS["gated"].start[12:].tolist(), rules["rival_rule"]
+    best_first = lambda tries: sorted(tries, key=lambda t: -t["score"])
+    with ProcessPoolExecutor(4) as pool:
+        jobs = [("gated", k, rival, rules["rule"][k]["settings"] + gate) for k in range(RESTARTS)]
+        found = best_first(pool.map(_tune_one, jobs))
+        again = [("gated", RESTARTS + k, rival, found[0]["settings"]) for k in range(2)]
+        rules["gated"] = best_first([*found, *pool.map(_tune_one, again)])
+    path.write_text(json.dumps(rules, indent=1) + "\n")
+
+
 def _search_again(pool, rival: list[float], found: dict[str, list[dict]]) -> None:
     """Twice more from the best so far, in case the first searches narrowed too soon. Then save."""
     best_first = lambda tries: sorted(tries, key=lambda t: -t["score"])
@@ -271,7 +308,7 @@ def stress() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"tune": main, "stress": stress}
+    commands = {"tune": main, "tune-gated": tune_gated, "stress": stress}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit("usage: python -m skew.baselines tune|stress")
+        sys.exit("usage: python -m skew.baselines tune|tune-gated|stress")
     commands[sys.argv[1]]()
