@@ -14,6 +14,7 @@ import modal
 
 LIMIT = 29.0  # dollars of metered use this month. The workspace's free credits cover 30
 CPU, MEMORY_GIB = 2.0, 6.0
+LONGEST = 360  # minutes a job may ask for
 CPU_HOUR, GIB_HOUR = 0.0473, 0.008  # from `modal billing rates`
 HOME, DATA = "/root/skew", "/data"
 
@@ -36,7 +37,7 @@ volume = modal.Volume.from_name("skew-windows", create_if_missing=True)
     cpu=(CPU, CPU),
     memory=(int(1024 * MEMORY_GIB), int(1024 * MEMORY_GIB)),
     volumes={DATA: volume.read_only()},
-    timeout=60 * 60,
+    timeout=60 * (LONGEST + 10),
     max_containers=60,
     retries=0,
 )
@@ -89,6 +90,8 @@ def count(dollars: float) -> None:
 
 @app.local_entrypoint()
 def main(jobs: str, out: str, minutes: float = 20):
+    if minutes > LONGEST:
+        raise SystemExit(f"a job may take {LONGEST} minutes at most")
     folder = Path(out)
     folder.mkdir(parents=True, exist_ok=True)
     todo = [j for j in json.loads(Path(jobs).read_text()) if not (folder / f"{j['name']}.log").exists()]
