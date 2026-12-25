@@ -3,7 +3,7 @@
 python -m skew.exam lock-code     before the final training
 python -m skew.exam lock-agents   after it
 python -m skew.exam open          refuses if anything changed or it was opened before
-python -m skew.exam rehearse      the same steps on development rivals and training coins
+python -m skew.exam rehearse      the same steps, smaller, on development rivals and training coins
 """
 
 import hashlib
@@ -291,7 +291,8 @@ def main(command: str) -> None:
         case "lock-code" | "lock-agents":
             lock(ROOT, command.removeprefix("lock-"))
         case "rehearse":
-            show(sit(ROOT / "data/agents/rehearsal", DEVELOPMENT, MARKETS, seed=4_000_000_000))
+            small = Sizes(games=3000, searches=SEARCHES[::2], victims=2, rounds=2, episodes=30)
+            show(sit(ROOT / "data/agents/rehearsal", DEVELOPMENT, MARKETS, seed=4_000_000_000, sizes=small))
         case "open":
             from skew.hidden import HIDDEN
 
