@@ -1,0 +1,43 @@
+{
+ "pass_marks": {
+  "lead over the best rule version": 0.1,
+  "lead without the best rival type": 0.1,
+  "95% interval across seeds": "above 0",
+  "rival types won, of 8": 6,
+  "every seed": "ahead",
+  "worst score under attack": 0.0,
+  "most normal score lost to attack training": 0.05
+ },
+ "code": {
+  "at": "2026-12-25T03:55:10+00:00",
+  "versions": {
+   "python": "3.14.6",
+   "torch": "2.16.0",
+   "machine": "arm64"
+  },
+  "files": {
+   "configs/coins.json": "77e032bff8543ac3f6e89e0b57daadd3c1f9d813ff5509dad2f2ca2f41bc3139",
+   "configs/markets_heldout.json": "c0c4c1f6450989fe01257df700a82501b43c432516f21492aff5d4d8830c9d95",
+   "configs/markets_train.json": "2dbffc0fe7487b863fae9a113c210e6a3dedeb08981ac36016a59f67ccd12eb3",
+   "configs/meta.json": "19d0ba5629da4ea10b5e5791648ed135b0ae64b7e99edeabd3a8bbcd6b5ccc12",
+   "configs/recipe.json": "754c9b74b39a8146c036634aa7f5252c5eb9324cdb27208d018f05be31a9772f",
+   "configs/rules.json": "3cff70ee8ecfec655cde984fc7e1882882e3c9d530094ed0e4ab8785d0069439",
+   "pyproject.toml": "511e31da7335bfb6ffcba875c6bffd7753c30f56dd99e862daacde855e0fc4b5",
+   "src/skew/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "src/skew/agent.py": "3224d4aa97e494622c3fdd92777207cbda7e33ac4f37e5117f778f4d3a84611a",
+   "src/skew/attack.py": "f00273304d5caeb96e519c75dc188906bf42092858fff81e25b6cdd9849d2e46",
+   "src/skew/baselines.py": "f2e08da4fb1b5909fad97bb2400003b44788d79eb29dfa0bfa6908e80634c4df",
+   "src/skew/calibrate.py": "7cf8286d8aebef72a8f36952831c4553a29ddb352d908a1818e7e535f7fae803",
+   "src/skew/data.py": "e007c40c52a32261c052cf0303c3da0d4ee8620f5e971f6ceb08ab2d782b8062",
+   "src/skew/exam.py": "6264a0b5e37e8a574f3bc2ed4ebb00c9221eede0f05a02dfab53fe3fb8e3c166",
+   "src/skew/hidden.py": "7830357eb85744cd5357c95e078a2e32c142886b29914241903623142b482d23",
+   "src/skew/record.py": "5c99088682945a097a97322ba91a212891b88f3ecdd7ccb794451968f12b0e52",
+   "src/skew/rivals.py": "f1844a594fea2a82fdbaca83da23da2b460934c4a4d626bcf223dc5c3fd2cf41",
+   "src/skew/sim.py": "cf7cf8b75022b5e1d2effe7fdd33de531f7d3fc957e41a295fb1819945079daa",
+   "src/skew/theory.py": "83b976b15930cb4670daca0dfadbefac181f45f5b911791a52a6a07dd8e410bd",
+   "src/skew/train.py": "20c0c9dde4d4aac0326a424ab2b0144df640aec349c4d94f327e4a84acdb9337",
+   "src/skew/views.py": "e717ddf81af44bc3d4c64f45cfb0a22d945a694dfa05be92671702f8b9f08c99",
+   "uv.lock": "54e592d97dd06b67630148a0be968c3124ae4accd9709f620553ef135b7b33bc"
+  }
+ }
+}
