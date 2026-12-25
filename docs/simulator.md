@@ -42,7 +42,7 @@ must agree on average, and a test checks it.
   which keeps the measured rate at half a spread.
 
 Measured settings come from 66 of the 68 training coins, on days before July 2026. Two coins, 0G and
-SKR, traded too little. No held-out coin was read. Public trades cannot reveal the assumed settings,
+SKR, traded too little. The 34 held-out coins were measured later, only for the exams. Public trades cannot reveal the assumed settings,
 so most are drawn from wide ranges and no maker is told them.
 
 ## Does learning find the right answer?
@@ -61,6 +61,9 @@ was an average of 5%.
 Run one seed with `python -m skew.theory SEED MINUTES FOLDER`.
 
 ## The formulas to beat
+
+These are the scores from when the simulator was finished. The rule was later made stronger and every
+formula tuned again: see [the agent](agent.md).
 
 Scores are average points per 300-step game, against the training rivals. Each formula was searched
 from four random starts, then twice more from its best result. Each score uses 40,000 games that its

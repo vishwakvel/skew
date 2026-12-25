@@ -11,12 +11,22 @@ A reinforcement learning market maker, trained against adversarial dealers and t
 - **Baselines:** Avellaneda-Stoikov, GLFT and a heavily tuned rule, all given the same information and costs.
 - **Locked exams:** pass marks are written before each final test, and each test is opened once.
 
+## Results so far (simulator only)
+
+In a [locked exam](docs/agent.md) against 8 hidden rival types on 34 coins kept out of training, five agents:
+
+- beat the best heavily tuned rule by **16.7%**, GLFT by 82% and Avellaneda-Stoikov by 100%
+- beat it against all 8 rival types, with every training seed
+- stayed above zero under every attack searched for, where the best rule fell to -4.7
+
+This was the second exam. The first missed one of its seven pass marks, and
+[the write-up](docs/agent.md) covers both. None of this is evidence of profit in a real market.
+
 ## Status
 
 - Live recorder: running.
-- [Simulated market](docs/simulator.md): built, with every formula tuned. Learning agents came within 3%
-  of the exact solution in a small game.
-- Next: the agent itself. Results will be added as each exam is run.
+- [Simulated market](docs/simulator.md) and [learning agent](docs/agent.md): done.
+- Next: the same agent on recorded, then live, real markets.
 
 Paper trading only: no wallets, keys or orders.
 
