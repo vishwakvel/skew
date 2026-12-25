@@ -175,6 +175,8 @@ def test_the_whole_exam_on_a_small_scale(tmp_path):
             fixed_attack(agents[row["victim"]].maker, few).victim_score, rel=1e-3
         )
     assert len({r["score"] for r in out["attack"]["searches"][:2]}) == 2
+    own = [r["score"] for r in out["attack"]["searches"] if r["victim"].startswith("final_")]
+    assert out["attack"]["verdict"]["worst"] == pytest.approx(min(own), abs=1e-6)
 
     # picked up again after a crash: finished jobs are not repeated, missing ones are
     lines = journal.read_text().splitlines()

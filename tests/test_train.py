@@ -155,3 +155,14 @@ def test_attack_training_keeps_the_latest_sound_version(monkeypatch, tmp_path):
     )
     plan = Plan(seed=2, attack_share=0.5, begin=str(tmp_path / "first.pt"), **SMALL)
     assert torch.equal(train.train(plan, tmp_path / "second.pt").out.bias, seen[4])
+
+
+def test_the_recipe_trains_the_base_first_and_then_hardens_it(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(train, "train", lambda plan, path: seen.append((plan, path)))
+    train.follow_recipe(11, tmp_path)
+    (base, base_path), (final, final_path) = seen
+    assert base_path == tmp_path / "base_11.pt" and final_path == tmp_path / "final_11.pt"
+    assert base.attack_share == 0 and base.begin is None
+    assert final.attack_share > 0 and final.begin == str(base_path)
+    assert base.seed != final.seed and base.rivals == final.rivals == train.POOL
