@@ -145,7 +145,7 @@ def by_kind(
 def formulas(name: str) -> dict[str, Callable[[], Maker]]:
     """Every tuned version of one formula."""
     found = json.loads((CONFIGS / "rules.json").read_text())[name]
-    build = SPECS[name.removeprefix("hardened_")].build
+    build = SPECS[name.split("_")[-1]].build
     return {f"{name}_{i}": (lambda s=torch.tensor(t["settings"]): build(s)) for i, t in enumerate(found)}
 
 
@@ -257,6 +257,13 @@ SEARCHES = (
 CANDIDATES = ("rule", "gated", "hardened_gated")  # whichever does best on the exam is the opponent
 
 
+def versions() -> dict[str, list[str]]:
+    """Every tuned version of each formula. "earlier_" ones were tuned for the first exam."""
+    rules = json.loads((CONFIGS / "rules.json").read_text())
+    groups = (*SPECS, "hardened_gated")
+    return {g: [v for f in (g, f"earlier_{g}") if f in rules for v in formulas(f)] for g in groups}
+
+
 @dataclass(frozen=True)
 class Sizes:
     games: int = 20_000  # per maker and rival type
@@ -269,7 +276,7 @@ class Sizes:
 def _maker(name: str, folder: Path) -> Callable[[], Maker]:
     """A formula version such as rule_0, or a saved agent such as final_1."""
     formula = name.rsplit("_", 1)[0]
-    if formula.removeprefix("hardened_") in SPECS:
+    if formula.split("_")[-1] in SPECS:
         return formulas(formula)[name]
     return load(folder / f"{name}.pt").requires_grad_(False).maker
 
@@ -344,21 +351,21 @@ def sit(
     common = (folder, markets, sizes)
     finals = sorted(f.stem for f in folder.glob("final_*.pt"))
     bases = [f.replace("final", "base") for f in finals]
-    versions = {f: list(formulas(f)) for f in (*SPECS, "hardened_gated")}
-    names = [*finals, *bases, *(v for group in versions.values() for v in group)]
+    tuned = versions()
+    names = [*finals, *bases, *(v for group in tuned.values() for v in group)]
     jobs = [(n, k, seed + i) for n in names for i, k in enumerate(kinds)]
     played = _run(_play_one, jobs, common, workers, journal)
     table = {n: {k: played[n, k, seed + i] for i, k in enumerate(kinds)} for n in names}
     scores = {n: {k: r["mean"] for k, r in row.items()} for n, row in table.items()}
     average = lambda n: float(np.mean(list(scores[n].values())))
-    best = {f: max(v, key=average) for f, v in versions.items()}
-    opponents = [v for f in CANDIDATES for v in versions[f]]
+    best = {f: max(v, key=average) for f, v in tuned.items()}
+    opponents = [v for f in CANDIDATES for v in tuned[f]]
     judge = lambda group: verdict([scores[n] for n in finals], [scores[n] for n in group])
     result = judge(opponents)
     opponent = opponents[result["rule_version"]]
     main = {
         "verdict": result | {"opponent": opponent},
-        "lead_over_each_formula": {f: judge(v)["lead"] for f, v in versions.items()},
+        "lead_over_each_formula": {f: judge(v)["lead"] for f, v in tuned.items()},
         "table": table,
     }
 

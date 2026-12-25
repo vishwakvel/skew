@@ -183,3 +183,17 @@ def test_the_whole_exam_on_a_small_scale(tmp_path):
     journal.write_text("\n".join(lines[:-3]) + "\n")
     assert exam.sit(tmp_path, kinds, few, 1, journal, small, workers=2) == out
     assert sorted(journal.read_text().splitlines()) == sorted(lines)
+
+
+def test_earlier_versions_compete_under_their_own_formula(tmp_path, monkeypatch):
+    rules = json.loads((exam.CONFIGS / "rules.json").read_text())
+    first = rules["gated"][0]
+    small = {f: rules[f][:1] for f in (*exam.SPECS, "hardened_gated")}
+    small["earlier_gated"] = [first | {"settings": [x + 0.1 for x in first["settings"]]}]
+    (tmp_path / "rules.json").write_text(json.dumps(small))
+    monkeypatch.setattr(exam, "CONFIGS", tmp_path)
+    tuned = exam.versions()
+    assert tuned["gated"] == ["gated_0", "earlier_gated_0"] and tuned["glft"] == ["glft_0"]
+    v = exam.Market(50, ("static",), seed=1).view()
+    new, old = (exam._maker(n, tmp_path)()(v).ask for n in tuned["gated"])
+    assert not torch.equal(new, old)
