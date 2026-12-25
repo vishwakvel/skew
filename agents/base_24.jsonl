@@ -1,0 +1,22 @@
+{"plan": {"seed": 24, "episodes": 500, "games": 1024, "steps": 320, "chunk": 40, "discount": 0.985, "smooth": 0.95, "lr": 0.0015, "critic_first": 15, "checks": 20, "memory": true, "hidden": true, "rivals": ["static", "undercut", "match", "grudge", "bandit", "spsa", "volume", "rule", "laggard", "unwinder", "drawdown", "replier", "gradient", "breeder", "tree", "automaton"], "attack_share": 0.0, "hard": 0.25, "networks": [], "begin": null}}
+{"episode": 25, "minutes": 2.0, "score": 15.1}
+{"episode": 50, "minutes": 4.7, "score": 17.01}
+{"episode": 75, "minutes": 7.6, "score": 17.62}
+{"episode": 100, "minutes": 10.0, "score": 17.79}
+{"episode": 125, "minutes": 12.5, "score": 18.23}
+{"episode": 150, "minutes": 14.9, "score": 18.39}
+{"episode": 175, "minutes": 17.3, "score": 18.7}
+{"episode": 200, "minutes": 19.7, "score": 18.59}
+{"episode": 225, "minutes": 22.2, "score": 18.71}
+{"episode": 250, "minutes": 24.6, "score": 18.7}
+{"episode": 275, "minutes": 27.7, "score": 18.76}
+{"episode": 300, "minutes": 30.3, "score": 18.97}
+{"episode": 325, "minutes": 32.7, "score": 18.96}
+{"episode": 350, "minutes": 35.2, "score": 18.94}
+{"episode": 375, "minutes": 37.6, "score": 19.08}
+{"episode": 400, "minutes": 40.1, "score": 19.26}
+{"episode": 425, "minutes": 42.5, "score": 19.09}
+{"episode": 450, "minutes": 45.0, "score": 19.12}
+{"episode": 475, "minutes": 47.5, "score": 19.24}
+{"episode": 500, "minutes": 49.9, "score": 19.21}
+{"done": true, "kept": 19.26}

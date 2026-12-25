@@ -1,0 +1,23 @@
+{"plan": {"seed": 122, "episodes": 150, "games": 1024, "steps": 320, "chunk": 40, "discount": 0.985, "smooth": 0.95, "lr": 0.0005, "critic_first": 15, "checks": 20, "memory": true, "hidden": true, "rivals": ["static", "undercut", "match", "grudge", "bandit", "spsa", "volume", "rule", "laggard", "unwinder", "drawdown", "replier", "gradient", "breeder", "tree", "automaton"], "attack_share": 0.35, "hard": 0.25, "networks": ["/Users/vishwakvelamuri/rl_market_maker/attackers/e4_atk_s2_honest_2.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e4_atk_s3_honest_1.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e4_atk_s3_honest_2.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e4_long_s3_honest_1.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e6H_1_honest_2.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e6H_1_network_1.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e6H_2_honest_2.pt", "/Users/vishwakvelamuri/rl_market_maker/attackers/e6H_3_honest_2.pt"], "begin": "agents/base_22.pt"}}
+{"episode": 7, "minutes": 0.7, "score": 19.06}
+{"episode": 14, "minutes": 1.4, "score": 19.06}
+{"episode": 21, "minutes": 2.3, "score": 18.48}
+{"episode": 28, "minutes": 3.3, "score": 18.61}
+{"episode": 35, "minutes": 4.3, "score": 18.54}
+{"episode": 42, "minutes": 5.3, "score": 18.72}
+{"episode": 49, "minutes": 6.2, "score": 18.37}
+{"episode": 56, "minutes": 7.2, "score": 18.22}
+{"episode": 63, "minutes": 8.2, "score": 18.59}
+{"episode": 70, "minutes": 9.2, "score": 18.56}
+{"episode": 77, "minutes": 10.2, "score": 18.9}
+{"episode": 84, "minutes": 11.1, "score": 18.84}
+{"episode": 91, "minutes": 12.1, "score": 18.74}
+{"episode": 98, "minutes": 13.1, "score": 18.62}
+{"episode": 105, "minutes": 14.1, "score": 18.6}
+{"episode": 112, "minutes": 15.1, "score": 18.76}
+{"episode": 119, "minutes": 16.1, "score": 18.63}
+{"episode": 126, "minutes": 17.1, "score": 18.75}
+{"episode": 133, "minutes": 18.1, "score": 18.81}
+{"episode": 140, "minutes": 19.0, "score": 18.81}
+{"episode": 147, "minutes": 20.0, "score": 18.76}
+{"done": true, "kept": 18.76}

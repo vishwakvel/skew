@@ -48,5 +48,25 @@
    "src/skew/views.py": "e717ddf81af44bc3d4c64f45cfb0a22d945a694dfa05be92671702f8b9f08c99",
    "uv.lock": "54e592d97dd06b67630148a0be968c3124ae4accd9709f620553ef135b7b33bc"
   }
+ },
+ "agents": {
+  "at": "2026-12-25T09:43:45+00:00",
+  "versions": {
+   "python": "3.14.6",
+   "torch": "2.16.0",
+   "machine": "arm64"
+  },
+  "files": {
+   "agents/base_21.pt": "27f91d4eac163d974dcca23fa2420418d0ea59c3e916d031e4c3514122aa8a2e",
+   "agents/base_22.pt": "4b9139cc86af8ace789836f298ab1523e90895e2a353f9a1eb12440ebf063d52",
+   "agents/base_23.pt": "338aafd44a11d470d62a255dd97161d1df68b96525d05ff6d3e49fabc7003b64",
+   "agents/base_24.pt": "253b73cc8dd8509b260ba552bde1c6672438174ee7250c6b3cda25ec2613c587",
+   "agents/base_25.pt": "3cdb4310ede39b75d6a5f4757dce681c0f2d80cc772fade7a5a97636bdbec66d",
+   "agents/final_21.pt": "a8e2a49cf81747724f44e35667ec2f7751e34b84f7dee71fde8153ed290c9fda",
+   "agents/final_22.pt": "2bcb7bc23cf5356a5e0eb03fa2886e0291ba4740ad7eefb488003c61e943cf39",
+   "agents/final_23.pt": "23c9aae7bec0c76f9ebdcfa838c6846fc296307abe298460b084fa7ed9589dd2",
+   "agents/final_24.pt": "690bad85d299edddab791cd7fd47c64e346f114a765b1b563217ef604d90971c",
+   "agents/final_25.pt": "01ea63d8db9035edc6b0aa6e864d47f4f4cd5214488d12319289914b0062a917"
+  }
  }
 }
