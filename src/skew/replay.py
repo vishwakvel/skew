@@ -14,8 +14,9 @@ import os
 import subprocess
 import zlib
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, fields
+from datetime import date
 from functools import cache
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from torch.nn.functional import logsigmoid
 from skew.data import tick_size
 from skew.referee import GRID, LEVELS, Fees
 from skew.views import CAP
-from skew.windows import NAMES, ORDER_DELAY_US, SEC, SECONDS, Window, at
+from skew.windows import MAX_INFO_DELAY_US, NAMES, ORDER_DELAY_US, SEC, SECONDS, Window, at, windows
 
 NONE, KNOWN, LATE = 0, 1, 2  # no fill, a fill heard of by the next decision, one heard of later
 
@@ -40,6 +41,7 @@ class Batch:
     when: Tensor  # [window, second, side, distance]: NONE, KNOWN or LATE. Sides are ask, bid
     gain: Tensor  # same shape: fill price against the middle at the end of the second
     move: Tensor  # [window, second]: how far the middle moves
+    stale: Tensor  # how far it already is, when quotes land, from the middle they were set around
     sell: Tensor  # what it costs to sell one unit into the book, taker fee included
     buy: Tensor
     funding: Tensor  # paid on each unit held long
@@ -108,6 +110,7 @@ def _one(w: Window, order_delay_us: int, fees: Fees) -> dict[str, np.ndarray]:
         "when": when,
         "gain": gain,
         "move": np.diff(mid) * scale,
+        "stale": (mid[:-1] - mids[at(q.recv, edges[:-1] - order_delay_us)]) * scale,
         "sell": (mids[start] - q.bid[start] * (1 - fee)) * scale,
         "buy": (q.ask[start] * (1 + fee) - mids[start]) * scale,
         "funding": funding,
@@ -115,8 +118,8 @@ def _one(w: Window, order_delay_us: int, fees: Fees) -> dict[str, np.ndarray]:
     }
 
 
-def outcomes(windows: Sequence[Window], order_delay_us: int = ORDER_DELAY_US, fees: Fees = Fees()) -> Batch:
-    rows = [_one(w, order_delay_us, fees) for w in windows]
+def outcomes(found: Sequence[Window], order_delay_us: int = ORDER_DELAY_US, fees: Fees = Fees()) -> Batch:
+    rows = [_one(w, order_delay_us, fees) for w in found]
     stack = lambda name: torch.from_numpy(np.stack([r[name] for r in rows]))
     whole = {f.name: stack(f.name) for f in fields(Batch)}
     return Batch(**{k: v if v.dtype == torch.uint8 else v.float() for k, v in whole.items()})
@@ -126,6 +129,57 @@ def part(b: Batch, which, seconds: slice = slice(None)) -> Batch:
     """Some windows, and some of their seconds."""
     pick = lambda x: x[which] if x.ndim == 1 else x[which][:, seconds]
     return Batch(*(pick(getattr(b, f.name)) for f in fields(Batch)))
+
+
+# --- sets of windows ---
+
+
+def _collect(job: tuple) -> Batch | None:
+    torch.set_num_threads(1)
+    coin, day, source, seed, count, random_delay, order_delay = job
+    if not random_delay:
+        found = windows(coin, day, source, seed, count)
+    else:  # four different delays a coin-day
+        rng, each = np.random.default_rng([seed, day.toordinal(), *coin.encode()]), count // 4
+        delays = rng.integers(0, MAX_INFO_DELAY_US + 1, 4).tolist()
+        found = [w for k, d in enumerate(delays) for w in windows(coin, day, source, seed + k, each, d)]
+    return outcomes(found, order_delay) if found else None
+
+
+def collect(
+    days: dict[date, Sequence[str]],
+    source: str,
+    seed: int,
+    count: int | None,
+    random_delay: bool = False,
+    order_delay_us: int = ORDER_DELAY_US,
+    workers: int = 6,
+) -> tuple[Batch, list[tuple[str, str]]]:
+    """Every window of the given days and coins, and the (coin, day) each came from."""
+    jobs = [
+        (c, d, source, seed, count, random_delay, order_delay_us) for d, coins in days.items() for c in coins
+    ]
+    with ProcessPoolExecutor(workers) as pool:
+        parts = [(j, b) for j, b in zip(jobs, pool.map(_collect, jobs, chunksize=4)) if b is not None]
+    labels = [(j[0], j[1].isoformat()) for j, b in parts for _ in range(len(b.move))]
+    return join([b for _, b in parts]), labels
+
+
+def join(batches: Sequence[Batch]) -> Batch:
+    return Batch(*(torch.cat([getattr(b, f.name) for b in batches]) for f in fields(Batch)))
+
+
+def store(path: Path, b: Batch, labels: list[tuple[str, str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = path.with_suffix(".part")
+    torch.save({"batch": vars(b), "labels": labels}, fresh)
+    fresh.replace(path)
+
+
+def fetch(path: Path) -> tuple[Batch, list[tuple[str, str]]]:
+    """Read from disk as needed, so that many processes can share one copy."""
+    saved = torch.load(path, weights_only=True, mmap=True)
+    return Batch(**saved["batch"]), [tuple(x) for x in saved["labels"]]
 
 
 # --- stepping through inventories ---
