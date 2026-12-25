@@ -1,0 +1,52 @@
+{
+ "pass_marks": {
+  "lead over the best rule version": 0.1,
+  "lead without the best rival type": 0.1,
+  "95% interval across seeds": "above 0",
+  "rival types won, of 8": 6,
+  "every seed": "ahead",
+  "worst score under attack": 0.0,
+  "most normal score lost to attack training": 0.05
+ },
+ "code": {
+  "at": "2026-12-25T08:33:31+00:00",
+  "versions": {
+   "python": "3.14.6",
+   "torch": "2.16.0",
+   "machine": "arm64"
+  },
+  "files": {
+   "attackers/e4_atk_s2_honest_2.pt": "ca7f6937f4f248241c90f0537929e67eb8573d54f4c6c2c2f8104c11fb6878d6",
+   "attackers/e4_atk_s3_honest_1.pt": "e22c5e486313a4298b25e137560ee75a8eae6da7331e8818c65fb969e4c25fb4",
+   "attackers/e4_atk_s3_honest_2.pt": "6842e7caeca6a241f8e11a5ad7022e2ae7a2eaf1709210ab6298fc4c3795f53a",
+   "attackers/e4_long_s3_honest_1.pt": "3e2434eb8229db250b6d87c2d0de6c8ba61b70aa0301e1ee438e1f1efdd061b5",
+   "attackers/e6H_1_honest_2.pt": "e7abfc0d2926bdf28abbfea16bfe18e7d23b6f4bc7116d78444e4f3cdb47643a",
+   "attackers/e6H_1_network_1.pt": "3cd426e5f968946ec960df5e6dabde6a87bee17dced8de3f67e3df7eb46212dc",
+   "attackers/e6H_2_honest_2.pt": "48ee6dd525e7c36490f8d71e667063d46b4a9b7099a91b2c5fb2203341db5c3f",
+   "attackers/e6H_3_honest_2.pt": "756a0fa6dd436e8ead33e8255d9180f6bedde9bb7c961cae3a66869e1b46c1d2",
+   "configs/coins.json": "77e032bff8543ac3f6e89e0b57daadd3c1f9d813ff5509dad2f2ca2f41bc3139",
+   "configs/markets_heldout.json": "c0c4c1f6450989fe01257df700a82501b43c432516f21492aff5d4d8830c9d95",
+   "configs/markets_train.json": "2dbffc0fe7487b863fae9a113c210e6a3dedeb08981ac36016a59f67ccd12eb3",
+   "configs/meta.json": "19d0ba5629da4ea10b5e5791648ed135b0ae64b7e99edeabd3a8bbcd6b5ccc12",
+   "configs/recipe.json": "e397b6fe20bb99a382a8cd74d826fad6c329451d2811d785ba14c510d3019ba4",
+   "configs/rules.json": "e2d5a3b6e96bf9fb215545cff3e1cb33517805631821f04fcc2755dedd752c82",
+   "pyproject.toml": "511e31da7335bfb6ffcba875c6bffd7753c30f56dd99e862daacde855e0fc4b5",
+   "src/skew/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "src/skew/agent.py": "3224d4aa97e494622c3fdd92777207cbda7e33ac4f37e5117f778f4d3a84611a",
+   "src/skew/attack.py": "1004f17a1fa71da21453597ce58ba6553f04f2f988eebbc10bd2ef17066eb67c",
+   "src/skew/baselines.py": "1d48fc76ca1ad395f7b6f6d7f243b3fa3b36941463fe8e12d1ec1532b455b0c4",
+   "src/skew/calibrate.py": "7cf8286d8aebef72a8f36952831c4553a29ddb352d908a1818e7e535f7fae803",
+   "src/skew/data.py": "e007c40c52a32261c052cf0303c3da0d4ee8620f5e971f6ceb08ab2d782b8062",
+   "src/skew/exam.py": "c882a79925c1d72c444a74e44cc8390050ebcd351b4aa12b0bad094dba10bc60",
+   "src/skew/hidden.py": "63f28f33b3eccae37c27a1f488745b944cf4f6c78f0f9c10d5f3b26f72a8a88d",
+   "src/skew/record.py": "5c99088682945a097a97322ba91a212891b88f3ecdd7ccb794451968f12b0e52",
+   "src/skew/retired.py": "02e66bb25aad42439af69bb46b565ac8066a16d26645ddb7e90ed79eaa3ac7d1",
+   "src/skew/rivals.py": "f1844a594fea2a82fdbaca83da23da2b460934c4a4d626bcf223dc5c3fd2cf41",
+   "src/skew/sim.py": "b20e27f96bd2c073476e765c9a16aa7dd7212b6212aeb5ac269cfc86cd23d5f7",
+   "src/skew/theory.py": "83b976b15930cb4670daca0dfadbefac181f45f5b911791a52a6a07dd8e410bd",
+   "src/skew/train.py": "7238d8b4414339729a9497494ca7bb6f92b14f4aab2f184668365d130d760170",
+   "src/skew/views.py": "e717ddf81af44bc3d4c64f45cfb0a22d945a694dfa05be92671702f8b9f08c99",
+   "uv.lock": "54e592d97dd06b67630148a0be968c3124ae4accd9709f620553ef135b7b33bc"
+  }
+ }
+}
