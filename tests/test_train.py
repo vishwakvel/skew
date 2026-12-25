@@ -135,3 +135,14 @@ def test_attack_training_seats_attackers_and_starts_from_a_saved_agent(monkeypat
     second = train.train(plan, tmp_path / "second.pt")
     assert seated == [0.5] * 6
     assert torch.equal(first.out.weight, second.out.weight)  # only the critic has learned so far
+
+
+def test_attack_training_keeps_the_latest_sound_version(monkeypatch, tmp_path):
+    """Its normal score may slip a little: the point is what it learned about attackers."""
+    train.train(Plan(seed=1, **SMALL), tmp_path / "first.pt")
+    seen, scores = [], iter([10.0, 11.0, 10.5, 10.4, 10.3, 2.0])
+    monkeypatch.setattr(
+        train, "check", lambda a, *_: (seen.append(a.out.bias.detach().clone()), next(scores))[1]
+    )
+    plan = Plan(seed=2, attack_share=0.5, begin=str(tmp_path / "first.pt"), **SMALL)
+    assert torch.equal(train.train(plan, tmp_path / "second.pt").out.bias, seen[4])

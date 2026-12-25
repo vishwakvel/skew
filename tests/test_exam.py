@@ -123,5 +123,9 @@ def test_a_small_rehearsal_runs_end_to_end(tmp_path):
     }
     assert set(out["main"]["scores"]["final_1"]) == {"static", "match", "shy"}
     assert len(out["main"]["verdict"]["lead_by_seed"]) == 2
-    assert [a["victim"] for a in out["attack"]["searches"]] == ["final_1", "rule"]
+    assert [a["victim"] for a in out["attack"]["searches"]] == [
+        "final_1",
+        out["main"]["best_versions"]["rule"],
+        "hardened_rule_0",
+    ]
     json.dumps(out)

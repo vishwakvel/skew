@@ -26,6 +26,8 @@ from skew.sim import DEALERS, Market, play
 from skew.views import CAP
 
 REWARD_UNIT = 0.3  # keeps rewards near size 1
+# random generated rivals were tried and added nothing, so the agent trains without them
+POOL = tuple(r for r in TRAINING if r != "generated")
 KINDS = sorted(c.__name__ for c in RIVALS.values())
 MAX_ROLLBACKS = 3
 ATTACK_WIDTH = 1.5 * SPECS["rule"].width  # attackers look further afield than makers do
@@ -39,7 +41,7 @@ class Diverged(RuntimeError):
 @dataclass(frozen=True)
 class Plan:
     seed: int = 0
-    episodes: int = 300
+    episodes: int = 250
     games: int = 640
     steps: int = 320
     chunk: int = 40  # steps between updates, and how far exact gradients reach
@@ -50,7 +52,7 @@ class Plan:
     checks: int = 20
     memory: bool = True
     hidden: bool = True
-    rivals: tuple[str, ...] = TRAINING
+    rivals: tuple[str, ...] = POOL
     attack_share: float = 0.0  # share of games that include an attacker
     begin: str | None = None  # carry on from this saved agent
 
@@ -243,9 +245,10 @@ def train(plan: Plan, path: Path) -> Agent:
         if (i + 1) % every == 0:
             score = check(agent, plan, rule)
             note(episode=i + 1, minutes=round((time.monotonic() - began) / 60, 1), score=round(score, 2))
-            if score > best:
-                best, kept = score, copy.deepcopy(agent.state_dict())
-            elif not score > best - max(3.0, 0.25 * abs(best)):  # also true for "not a number"
+            sound = score > best - max(3.0, 0.25 * abs(best))  # false for "not a number"
+            if score > best or (attackers and sound):  # attack training may cost a little normal score
+                best, kept = max(best, score), copy.deepcopy(agent.state_dict())
+            elif not sound:
                 rollbacks += 1
                 note(went_back_to=round(best, 2), rollbacks=rollbacks, why="went back after a collapse")
                 if rollbacks == MAX_ROLLBACKS:

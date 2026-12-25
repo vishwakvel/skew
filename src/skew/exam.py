@@ -136,7 +136,7 @@ def by_kind(
 def formulas(name: str) -> dict[str, Callable[[], Maker]]:
     """Every tuned version of one formula."""
     found = json.loads((CONFIGS / "rules.json").read_text())[name]
-    build = SPECS[name].build
+    build = SPECS[name.removeprefix("hardened_")].build
     return {f"{name}_{i}": (lambda s=torch.tensor(t["settings"]): build(s)) for i, t in enumerate(found)}
 
 
@@ -212,7 +212,7 @@ class Sizes:
 def _maker(name: str, folder: Path) -> Callable[[], Maker]:
     """A formula version such as rule_0, or a saved agent such as final_1."""
     formula = name.rsplit("_", 1)[0]
-    if formula in SPECS:
+    if formula.removeprefix("hardened_") in SPECS:
         return formulas(formula)[name]
     return load(folder / f"{name}.pt").requires_grad_(False).maker
 
@@ -254,7 +254,7 @@ def sit(folder: Path, kinds: Sequence[str], markets: Path, seed: int, sizes=Size
     finals = sorted(f.stem for f in folder.glob("final_*.pt"))
     bases = [f.replace("final", "base") for f in finals]
     versions = {f: list(formulas(f)) for f in SPECS}
-    names = [*finals, *bases, *(v for group in versions.values() for v in group)]
+    names = [*finals, *bases, "hardened_rule_0", *(v for group in versions.values() for v in group)]
     jobs = [(n, folder, k, sizes.games, seed + i, markets) for n in names for i, k in enumerate(kinds)]
     scores, errors, coins = ({n: {} for n in names} for _ in range(3))
     with ProcessPoolExecutor(workers) as pool:
@@ -275,7 +275,9 @@ def sit(folder: Path, kinds: Sequence[str], markets: Path, seed: int, sizes=Size
 
     attacked = finals[: sizes.victims]
     jobs = [(v, v, folder, k, s, sizes) for v in attacked for k, s in sizes.searches]
-    jobs += [("rule", best["rule"], folder, k, s, sizes) for k, s in sizes.searches]
+    jobs += [
+        (v, v, folder, k, s, sizes) for v in (best["rule"], "hardened_rule_0") for k, s in sizes.searches
+    ]
     with ProcessPoolExecutor(min(8, 2 * workers)) as pool:
         rows = list(pool.map(_attack_one, jobs))
     worst = [[r["score"] for r in rows if r["victim"] == v] for v in attacked]

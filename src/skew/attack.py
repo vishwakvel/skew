@@ -4,16 +4,30 @@ Three kinds are searched for: the tuned rule with harmful settings, a small netw
 that may not lose money itself. An attacker plays alone against its victim.
 """
 
+import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor, nn
 
 from skew.agent import Agent
 from skew.baselines import SPECS, Maker, tune, tuned_rule
+from skew.data import CONFIGS
+from skew.rivals import TRAINING
 from skew.sim import Market
-from skew.train import ATTACK_WIDTH, REWARD_UNIT, Plan, advantages, facts, new_critic, objective, teach
+from skew.train import (
+    ATTACK_WIDTH,
+    REWARD_UNIT,
+    Plan,
+    advantages,
+    facts,
+    new_critic,
+    objective,
+    rival_rule,
+    teach,
+)
 
 Victim = Callable[[], Maker]  # gives a fresh player, memory empty
 RULE = SPECS["rule"]
@@ -28,6 +42,7 @@ class Attack:
     error: float
     profit: float  # what the attacker makes, before any inventory charge
     games_played: int  # search effort
+    settings: list[float] | None = None  # of a rule attacker
 
 
 def arena(maker: Maker, games: int, seed: int, copies: int = 1) -> Market:
@@ -64,7 +79,7 @@ def search_rule(victim: Victim, seed: int, rounds: int = 6, tries: int = 24, gam
 
     found = tune(RULE.start, ATTACK_WIDTH, harm, seed, tries, rounds, stop_early=False).settings
     effort = rounds * 10 * tries * games
-    return _finish("rule", seed, victim, lambda: tuned_rule(found), effort)
+    return replace(_finish("rule", seed, victim, lambda: tuned_rule(found), effort), settings=found.tolist())
 
 
 def search_network(victim: Victim, seed: int, honest: bool, episodes: int = 150, games: int = 512) -> Attack:
@@ -114,3 +129,48 @@ def search_network(victim: Victim, seed: int, honest: bool, episodes: int = 150,
     attacker.load_state_dict(kept)
     kind = "honest network" if honest else "network"
     return _finish(kind, seed, victim, attacker.maker, episodes * games)
+
+
+# --- the tuned rule gets the same treatment ---
+
+SHARE = 0.35  # of games include an attacker, as in the agent's attack training
+
+
+def _rule_attacker(job: tuple[list[float], int]) -> list[float]:
+    torch.set_num_threads(1)
+    settings, seed = torch.tensor(job[0]), job[1]
+    return search_rule(lambda: tuned_rule(settings), seed).settings
+
+
+@torch.no_grad()
+def _attacked_score(settings: Tensor, attackers: Tensor, games: int, seed: int) -> Tensor:
+    """Each row of settings plays the same games, some with one of the attackers in them."""
+    n = len(settings)
+    m = Market(n * games, TRAINING, seed, rival_rule=rival_rule(), copies=n)
+    index = torch.arange(games).repeat(n)
+    m.seat_guest(tuned_rule(attackers[index % len(attackers)]), index < SHARE * games)
+    maker, total = tuned_rule(settings.repeat_interleave(games, 0)), torch.zeros(n * games)
+    for _ in range(300):
+        total = total + m.step(maker(m.view()))
+    return total.view(n, games)
+
+
+def harden_rule(rounds: int = 3) -> None:
+    """Take turns: find attackers for the current rule, then retune it with all of them around."""
+    path = CONFIGS / "rules.json"
+    rules, attackers = json.loads(path.read_text()), []
+    now = rules["rule"][0]["settings"]
+    with ProcessPoolExecutor(4) as pool:
+        for i in range(rounds):
+            attackers += pool.map(_rule_attacker, [(now, 100 * i + k) for k in range(4)])
+            crowd = torch.tensor(attackers)
+            score = lambda s, seed: _attacked_score(s, crowd, 256 if len(s) > 2 else 20_000, seed)
+            found = tune(torch.tensor(now), RULE.width / 2, score, seed=50 + i, max_rounds=4)
+            now = [round(x, 5) for x in found.settings.tolist()]
+            print("round", i, "score with attackers around", round(found.score, 2), flush=True)
+    rules["hardened_rule"] = [{"settings": now, "score": found.score, "attackers": len(attackers)}]
+    path.write_text(json.dumps(rules, indent=1) + "\n")
+
+
+if __name__ == "__main__":  # python -m skew.attack
+    harden_rule()

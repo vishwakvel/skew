@@ -1,5 +1,6 @@
 import torch
 
+from skew import attack
 from skew.agent import Agent
 from skew.attack import duel
 from skew.baselines import back_off, tuned_rule
@@ -57,3 +58,8 @@ def test_a_duel_repeats_exactly_and_uses_a_fresh_victim():
     agent = Agent(seed=0)
     a, b = (duel(agent.maker, RULER, games=500, seed=3)[0] for _ in range(2))
     assert torch.equal(a, b)
+
+
+def test_attacked_rules_are_compared_on_identical_games():
+    s = attack._attacked_score(torch.stack([RULE, RULE]), torch.stack([RULE, 0.5 * RULE]), 200, seed=2)
+    assert torch.equal(s[0], s[1])
