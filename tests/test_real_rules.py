@@ -71,16 +71,17 @@ def test_rule_leans_the_right_way():
 
 def test_prediction_finds_a_planted_signal_and_nothing_in_noise():
     b = batch(40)
-    b.move = torch.randn(b.move.shape) * b.spread_bps[:, None]
+    gen = torch.Generator().manual_seed(7)
+    b.move = torch.randn(b.move.shape, generator=gen) * b.spread_bps[:, None]
     b.stale = torch.zeros_like(b.stale)
     k = w.NAMES.index("imbalance")
     signal = b.seen[..., k].clone()
-    b.move = b.move + 0.3 * signal * b.spread_bps[:, None]
+    b.move = b.move + 0.8 * signal * b.spread_bps[:, None]
     # the imbalance now says where the price goes in the next second
     train, test = fast.part(b, slice(0, 25)), fast.part(b, slice(25, 40))
-    assert rr.explained(rr.fit_prediction(train), test) > 0.002
+    assert rr.explained(rr.fit_prediction(train), test) > 0.02
     mixed = fast.part(b, slice(0, 25))
-    mixed.seen = mixed.seen.flatten(0, 1)[torch.randperm(25 * w.SECONDS)].view_as(mixed.seen)
+    mixed.seen = mixed.seen.flatten(0, 1)[torch.randperm(25 * w.SECONDS, generator=gen)].view_as(mixed.seen)
     assert rr.explained(rr.fit_prediction(mixed), test) < 0.002
 
 
