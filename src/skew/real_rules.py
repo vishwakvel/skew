@@ -5,7 +5,9 @@ quoting. Each is tuned at six bonuses per fill. A larger bonus makes it trade mo
 its cost at every volume.
 
     python -m skew.real_rules build    cut the tuning and training windows
-    python -m skew.real_rules tune     fit the prediction, then tune every formula
+    python -m skew.real_rules predict  fit the prediction
+    python -m skew.real_rules jobs F   list every search as a command, for cloud/run.py
+    python -m skew.real_rules gather D keep the best searches
 """
 
 import json
@@ -33,15 +35,17 @@ FIT, FIT_DELAYS = Path("data/windows/fit.pt"), Path("data/windows/fit_delays.pt"
 AHEAD = 10  # seconds the prediction looks forward
 
 
-def fit_days() -> list[date]:
-    return [*history_days(), RECORDED]
+LATER = "2026-06-01"  # the prediction is fitted before this day, and the formula using it tuned after
 
 
-def prediction_days() -> tuple[list[date], list[date]]:
-    """Days to fit the prediction on, and later ones to tune the formula that uses it."""
-    days = fit_days()
-    split = date(2026, 6, 1)
-    return [d for d in days if d < split], [d for d in days if d >= split]
+def rows_of(labels: list[tuple[str, str]], later: bool) -> Tensor:
+    """Windows from the later days, or from the earlier ones. Never from a day kept for choosing."""
+    if max(day for _, day in labels) > RECORDED.isoformat():
+        raise ValueError("these windows include days kept for choosing or testing")
+    rows = [k for k, (_, day) in enumerate(labels) if (day >= LATER) == later]
+    if not rows:
+        raise ValueError("no windows on those days")
+    return torch.tensor(rows)
 
 
 # --- seeing a recorded market the way a dealer sees the simulated one ---
@@ -214,11 +218,6 @@ def recorded_coins() -> list[str]:
     return [c for c in coins["recorded"] if c in coins["train"]]
 
 
-def rows_on(labels: list[tuple[str, str]], days: list[date]) -> Tensor:
-    wanted = {d.isoformat() for d in days}
-    return torch.tensor([k for k, (_, day) in enumerate(labels) if day in wanted])
-
-
 def score(maker: Maker, b: Batch, bonus: float) -> float:
     """Average basis points a window, with the bonus and the inventory charge."""
     total = 0.0
@@ -236,8 +235,9 @@ def _tune_one(job: tuple[str, float, int]) -> dict:
     torch.set_num_threads(2)
     name, bonus, seed = job
     data, labels = fetch(FIT)
-    days = prediction_days()[1] if name == "prediction" else fit_days()
-    rows, spec, began = rows_on(labels, days), SPECS[name], time.monotonic()
+    late = rows_of(labels, later=True)
+    rows = late if name == "prediction" else torch.arange(len(labels))
+    spec, began = SPECS[name], time.monotonic()
 
     def scorer(settings: Tensor, at: int) -> Tensor:
         n = TRY_ON if len(settings) > 2 else CHECK_ON
@@ -260,40 +260,56 @@ def _tune_one(job: tuple[str, float, int]) -> dict:
 
 
 RESTARTS = 4
+PREDICTION = CONFIGS / "real_prediction.json"
 
 
-def tune_all(names: list[str]) -> None:
-    from concurrent.futures import ProcessPoolExecutor
+def predict() -> None:
+    """Fit the prediction on the earlier days and report how well it does on the later ones."""
+    data, labels = fetch(FIT)
+    early, late = (part(data, rows_of(labels, later)) for later in (False, True))
+    model = fit_prediction(early)
+    facts = {"explained_earlier": explained(model, early), "explained_later": explained(model, late)}
+    print(facts, flush=True)
+    shown = {
+        k: [[float(f"{y:.6g}") for y in x] if isinstance(x, list) else float(f"{x:.6g}") for x in v.tolist()]
+        for k, v in vars(model).items()
+    }
+    PREDICTION.write_text(json.dumps({"model": shown, "inputs": NAMES} | facts) + "\n")
 
-    if "prediction" in names:
-        data, labels = fetch(FIT)
-        early, late = (part(data, rows_on(labels, d)) for d in prediction_days())
-        model = fit_prediction(early)
-        facts = {"explained_earlier": explained(model, early), "explained_later": explained(model, late)}
-        print(facts, flush=True)
-        shown = {
-            k: [round(x, 6) if isinstance(x, float) else x for x in v.tolist()]
-            for k, v in vars(model).items()
-        }
-        (CONFIGS / "real_prediction.json").write_text(
-            json.dumps({"model": shown, "inputs": NAMES} | facts) + "\n"
-        )
-    jobs = [(n, bonus, k) for n in names for bonus in BONUSES for k in range(RESTARTS)]
-    with ProcessPoolExecutor(4) as pool:
-        done = list(pool.map(_tune_one, jobs))
-    path = CONFIGS / "real_rules.json"
-    saved = json.loads(path.read_text()) if path.exists() else {"formulas": {}}
-    for n in names:
-        tries = lambda bonus: [t for j, t in zip(jobs, done) if j[:2] == (n, bonus)]
-        saved["formulas"][n] = [max(tries(x), key=lambda t: t["score"]) for x in BONUSES]
-    path.write_text(json.dumps(saved, indent=1) + "\n")
+
+def jobs() -> list[dict]:
+    """One command for every search, to run anywhere."""
+    return [
+        {"name": f"{n}_{bonus}_{k}", "args": ["skew.real_rules", "one", n, str(bonus), str(k), "{out}"]}
+        for n in SPECS
+        for bonus in BONUSES
+        for k in range(RESTARTS)
+    ]
+
+
+def gather(folder: Path) -> None:
+    """Keep the best search for each formula and bonus."""
+    found = {}
+    for n in SPECS:
+        tries = [json.loads(p.read_text()) for p in folder.glob(f"{n}_*.json")]
+        found[n] = [max((t for t in tries if t["bonus"] == x), key=lambda t: t["score"]) for x in BONUSES]
+        if len(tries) != len(BONUSES) * RESTARTS:
+            raise ValueError(f"{n} has {len(tries)} searches")
+    (CONFIGS / "real_rules.json").write_text(json.dumps({"formulas": found}, indent=1) + "\n")
 
 
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["build"]:
             build()
-        case ["tune", *names]:
-            tune_all(names or list(SPECS))
+        case ["predict"]:
+            predict()
+        case ["jobs", path]:
+            Path(path).write_text(json.dumps(jobs()))
+        case ["one", name, bonus, seed, folder]:
+            t = _tune_one((name, float(bonus), int(seed)))
+            (Path(folder) / f"{name}_{bonus}_{seed}.json").write_text(json.dumps(t))
+        case ["gather", folder]:
+            gather(Path(folder))
         case _:
             sys.exit(__doc__)

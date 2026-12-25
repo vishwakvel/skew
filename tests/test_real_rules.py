@@ -1,5 +1,4 @@
 import json
-from datetime import date
 
 import numpy as np
 import pytest
@@ -94,11 +93,17 @@ def test_shuffled_answers_give_no_edge():
     assert honest > 0.05 and rr.explained(rr.fit_prediction(train), test) < 0.002
 
 
-def test_tuning_never_reads_choose_days():
-    fit = set(rr.fit_days())
-    assert date(2026, 12, 25) in fit and max(fit) == date(2026, 12, 25)
-    early, late = rr.prediction_days()
-    assert max(early) < min(late) and set(early) | set(late) == fit
+def test_prediction_and_its_formula_use_different_days():
+    labels = [("A", "2026-05-01"), ("A", "2026-06-01"), ("B", "2025-07-01"), ("B", "2026-12-25")]
+    assert rr.rows_of(labels, later=False).tolist() == [0, 2]
+    assert rr.rows_of(labels, later=True).tolist() == [1, 3]
+
+
+def test_tuning_refuses_missing_days_and_days_kept_for_choosing():
+    with pytest.raises(ValueError, match="no windows"):
+        rr.rows_of([("A", "2026-05-01")], later=True)
+    with pytest.raises(ValueError, match="kept for choosing"):
+        rr.rows_of([("A", "2026-06-01"), ("A", "2026-12-26")], later=True)
 
 
 def test_tuned_rules_file_covers_every_formula_and_bonus():
