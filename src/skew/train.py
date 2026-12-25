@@ -1,4 +1,4 @@
-"""Train the agent inside the simulated market.
+"""Train the agent in the simulated market, on recorded markets, or on both in turns.
 
 The simulator is differentiable, so each reward gives an exact gradient for the quotes behind it.
 Random events (who trades, who is picked off) use the score-function method. A critic that sees
@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from torch import Tensor, nn
 from skew.agent import Agent, at_inventory, load, market_inputs, save
 from skew.baselines import SPECS, tuned_rule
 from skew.data import CONFIGS
+from skew.real_agent import Practice
 from skew.retired import RETIRED
 from skew.rivals import RIVALS, TRAINING
 from skew.sim import DEALERS, Market, play
@@ -62,6 +64,9 @@ class Plan:
     hard: float = HARD
     networks: tuple[str, ...] = ()  # saved attackers that get half of the attackers' games
     begin: str | None = None  # carry on from this saved agent
+    sim: bool = True  # practise in the simulator
+    real: bool = False  # practise on recorded markets, in turns with the simulator
+    windows: int = 640  # recorded windows in one step
 
 
 @dataclass
@@ -227,21 +232,73 @@ def check(agent: Agent, plan: Plan, rule: Tensor) -> float:
     return play(agent.maker(), 8000, plan.rivals, seed=777, rival_rule=rule, hard=plan.hard).mean().item()
 
 
+class Arena:
+    """Practice in the simulator, one episode at a time."""
+
+    def __init__(self, plan: Plan, agent: Agent, gen: torch.Generator):
+        self.plan, self.gen, self.rule = plan, gen, rival_rule()
+        networks = [load(Path(p)).requires_grad_(False) for p in plan.networks]
+        self.attackers = Population(gen, networks=networks) if plan.attack_share else None
+        self.critic = new_critic(plan.seed)
+        with torch.random.fork_rng():
+            torch.manual_seed(plan.seed)
+            self.guess = nn.Linear(agent.out.in_features, 5) if agent.config["hidden"] else None
+        self.params = [*agent.parameters(), *(self.guess.parameters() if self.guess else [])]
+        self.critic_opt = torch.optim.Adam(self.critic.parameters(), 1.5e-3)
+
+    def episode(self, i: int, agent: Agent, opt, between: Callable[[], None]) -> None:
+        """Play one set of games, updating as it goes. `between` runs after every update."""
+        plan, attackers = self.plan, self.attackers
+        seed = (plan.seed + 1) * 10_000_019 + i
+        m = Market(plan.games, plan.rivals, seed=seed, rival_rule=self.rule, hard=plan.hard)
+        state, hidden, earned = None, lasting_facts(m), torch.zeros(plan.games)
+        if attackers:
+            attackers.join(m, plan.attack_share)
+        for _ in range(plan.steps // plan.chunk):
+            r = rollout(agent, self.critic, m, state, plan)
+            adv = advantages(r.rewards.detach(), r.values, plan.discount, plan.smooth)
+            batches = 8 if i < plan.critic_first else 4
+            teach(self.critic, self.critic_opt, r.facts[:-1], adv + r.values[:-1], batches, self.gen)
+            if i >= plan.critic_first:
+                loss = -objective(r.rewards, r.logps, adv)
+                if self.guess:
+                    loss = loss + 0.005 * ((self.guess(r.features) - hidden) ** 2).mean()
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(self.params, 0.5)
+                opt.step()
+            earned += r.rewards.detach().sum(0)
+            m.detach()
+            state = None if r.state is None else r.state.detach()
+            between()
+        if attackers:
+            attackers.record(m, earned)
+            if (i + 1) % EVOLVE_EVERY == 0:
+                attackers.evolve()
+
+
+def _sound(score: float, best: float) -> bool:
+    """False after a collapse, and for "not a number"."""
+    return score > best - max(3.0, 0.25 * abs(best))
+
+
 def train(plan: Plan, path: Path) -> Agent:
-    """Train one agent and save the version that scored best against training rivals."""
-    gen, rule = torch.Generator().manual_seed(plan.seed), rival_rule()
-    agent = load(Path(plan.begin)).train() if plan.begin else Agent(plan.seed, plan.memory, plan.hidden)
-    networks = [load(Path(p)).requires_grad_(False) for p in plan.networks]
-    attackers = Population(gen, networks=networks) if plan.attack_share else None
-    critic = new_critic(plan.seed)
-    with torch.random.fork_rng():
-        torch.manual_seed(plan.seed)
-        guess = nn.Linear(agent.out.in_features, 5) if agent.config["hidden"] else None
-    params = [*agent.parameters(), *(guess.parameters() if guess else [])]
+    """Train one agent and save the version that scored best on its own training grounds."""
+    if not (plan.sim or plan.real):
+        raise ValueError("nowhere to practise")
+    gen = torch.Generator().manual_seed(plan.seed)
+    fresh = lambda: Agent(plan.seed, plan.memory, plan.hidden, real=plan.real)
+    agent = load(Path(plan.begin)).train() if plan.begin else fresh()
+    if plan.real and not agent.config["real"]:
+        raise ValueError("this agent has no inputs for real markets")
+    arena = Arena(plan, agent, gen) if plan.sim else None
+    practice = Practice.from_disk(torch.Generator().manual_seed(plan.seed + 1), plan) if plan.real else None
     slow = 1.0  # shrinks after a collapse
-    new_opt = lambda: torch.optim.Adam(params, plan.lr, betas=(0.9, 0.99))
-    opt, critic_opt = new_opt(), torch.optim.Adam(critic.parameters(), 1.5e-3)
-    best, kept, rollbacks, began = -float("inf"), None, 0, time.monotonic()
+    adam = lambda params: torch.optim.Adam(params, plan.lr, betas=(0.9, 0.99))
+    # each training ground has its own optimiser, because their gradients differ in size
+    new_opts = lambda: (adam(arena.params if arena else agent.parameters()), adam(agent.parameters()))
+    opts = new_opts()
+    best, tops, kept, rollbacks, began = -float("inf"), {}, None, 0, time.monotonic()
     path.parent.mkdir(parents=True, exist_ok=True)
     log = open(path.with_suffix(".jsonl"), "w")
 
@@ -251,42 +308,27 @@ def train(plan: Plan, path: Path) -> Agent:
         log.flush()
 
     note(plan=asdict(plan))
-    every = max(1, plan.episodes // plan.checks)
+    every, chunks = max(1, plan.episodes // plan.checks), plan.steps // plan.chunk
     for i in range(plan.episodes):
-        for group in opt.param_groups:
-            group["lr"] = slow * plan.lr * max(0.05, 1 - i / plan.episodes)
-        m = Market(
-            plan.games, plan.rivals, seed=(plan.seed + 1) * 10_000_019 + i, rival_rule=rule, hard=plan.hard
-        )
-        state, hidden, earned = None, lasting_facts(m), torch.zeros(plan.games)
-        if attackers:
-            attackers.join(m, plan.attack_share)
-        for _ in range(plan.steps // plan.chunk):
-            r = rollout(agent, critic, m, state, plan)
-            adv = advantages(r.rewards.detach(), r.values, plan.discount, plan.smooth)
-            batches = 8 if i < plan.critic_first else 4
-            teach(critic, critic_opt, r.facts[:-1], adv + r.values[:-1], batches, gen)
-            if i >= plan.critic_first:
-                loss = -objective(r.rewards, r.logps, adv)
-                if guess:
-                    loss = loss + 0.005 * ((guess(r.features) - hidden) ** 2).mean()
-                opt.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(params, 0.5)
-                opt.step()
-            earned += r.rewards.detach().sum(0)
-            m.detach()
-            state = None if r.state is None else r.state.detach()
-        if attackers:
-            attackers.record(m, earned)
-            if (i + 1) % EVOLVE_EVERY == 0:
-                attackers.evolve()
+        for opt in opts:
+            for group in opt.param_groups:
+                group["lr"] = slow * plan.lr * max(0.05, 1 - i / plan.episodes)
+        between = (lambda: practice.step(agent, opts[1])) if practice else (lambda: None)
+        if arena:
+            arena.episode(i, agent, opts[0], between)
+        else:
+            for _ in range(chunks):
+                between()
         if (i + 1) % every == 0:
-            score = check(agent, plan, rule)
-            note(episode=i + 1, minutes=round((time.monotonic() - began) / 60, 1), score=round(score, 2))
-            sound = score > best - max(3.0, 0.25 * abs(best))  # false for "not a number"
-            if score > best or (attackers and score >= (1 - NORMAL_LOSS) * best):
-                best, kept, kept_score = max(best, score), copy.deepcopy(agent.state_dict()), score
+            scores = {"score": check(agent, plan, arena.rule)} if arena else {}
+            scores |= {"real": practice.check(agent)} if practice else {}
+            minutes = round((time.monotonic() - began) / 60, 1)
+            note(episode=i + 1, minutes=minutes, **{k: round(x, 2) for k, x in scores.items()})
+            score = sum(scores.values())
+            sound = all(_sound(x, tops.get(k, -float("inf"))) for k, x in scores.items())
+            attacked = arena and arena.attackers
+            if sound and (score > best or (attacked and score >= best - NORMAL_LOSS * abs(best))):
+                best, kept, kept_scores = max(best, score), copy.deepcopy(agent.state_dict()), scores
             elif not sound:
                 rollbacks += 1
                 note(went_back_to=round(best, 2), rollbacks=rollbacks, why="went back after a collapse")
@@ -296,10 +338,12 @@ def train(plan: Plan, path: Path) -> Agent:
                 if kept is None:
                     raise Diverged(f"{path.stem} never produced a score")
                 agent.load_state_dict(kept)
-                slow, opt = slow / 2, new_opt()
+                slow, opts = slow / 2, new_opts()
+            if sound:
+                tops = {k: max(x, tops.get(k, x)) for k, x in scores.items()}
     agent.load_state_dict(kept)
     save(agent, path)
-    note(done=True, kept=round(kept_score, 2))
+    note(done=True, kept={k: round(x, 2) for k, x in kept_scores.items()})
     log.close()
     return agent
 

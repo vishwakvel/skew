@@ -27,20 +27,23 @@ def market_inputs(v: View) -> Tensor:
 
 
 INPUTS = 16
+REAL_INPUTS = INPUTS + 15  # what only real markets have, the bonus, and which arena this is
 
 
 class Agent(nn.Module):
-    def __init__(self, seed: int = 0, memory: bool = True, hidden: bool = True, size: int = 80):
+    def __init__(
+        self, seed: int = 0, memory: bool = True, hidden: bool = True, size: int = 80, real: bool = False
+    ):
         super().__init__()
-        self.config = {"memory": memory, "hidden": hidden, "size": size}
-        self.inputs = INPUTS
+        self.config = {"memory": memory, "hidden": hidden, "size": size, "real": real}
+        self.inputs = REAL_INPUTS if real else INPUTS
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             if hidden:
-                self.read = nn.Linear(INPUTS, size)
+                self.read = nn.Linear(self.inputs, size)
                 self.memory = nn.GRUCell(size, size) if memory else None
                 self.mix = nn.Linear(2 * size if memory else size, size)
-            self.out = nn.Linear(size if hidden else INPUTS, LEVELS * ACTIONS)
+            self.out = nn.Linear(size if hidden else self.inputs, LEVELS * ACTIONS)
         with torch.no_grad():
             self.out.weight.mul_(0.1)
             self.out.bias.zero_()
@@ -51,7 +54,10 @@ class Agent(nn.Module):
         self.register_buffer("scale", torch.tensor([0.5, 0.5, 2.0, 2.0, 2.0]), persistent=False)
 
     def forward(self, x: Tensor, state: Tensor | None) -> tuple[Tensor, Tensor | None, Tensor]:
-        """Answers for every inventory level [game, level, action], the new memory, and the features."""
+        """Answers for every inventory level [game, level, action], the new memory, and the features.
+        The simulator gives only the first inputs, and the rest are then blank."""
+        if x.shape[1] < self.inputs:
+            x = nn.functional.pad(x, (0, self.inputs - x.shape[1]))
         y = x
         if self.config["hidden"]:
             y = torch.tanh(self.read(x))

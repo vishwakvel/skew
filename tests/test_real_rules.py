@@ -21,6 +21,7 @@ def batch(n=6, seed=0):
     b.seen[..., :6] = b.seen[..., :6].abs().clamp(0.05, 1.5)
     b.seen[..., 12] = b.seen[..., 12].abs()
     b.spread_bps = torch.full((n,), 2.0)
+    b.seen[..., w.NAMES.index("spread_bps")] = 2.0
     return b
 
 
@@ -88,7 +89,7 @@ def test_shuffled_answers_give_no_edge():
     b.seen[..., w.NAMES.index("ret_fast")] = b.move / b.spread_bps[:, None]  # a perfect signal
     train, test = fast.part(b, slice(0, 25)), fast.part(b, slice(25, 40))
     honest = rr.explained(rr.fit_prediction(train), test)
-    train.move = train.move[torch.randperm(25)]
+    train.move = train.move.roll(1, 0)  # every window gets another one's answers
     assert honest > 0.05 and rr.explained(rr.fit_prediction(train), test) < 0.002
 
 
