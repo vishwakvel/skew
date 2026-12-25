@@ -1,0 +1,22 @@
+{"plan": {"seed": 11, "episodes": 250, "games": 640, "steps": 320, "chunk": 40, "discount": 0.985, "smooth": 0.95, "lr": 0.0015, "critic_first": 15, "checks": 20, "memory": true, "hidden": true, "rivals": ["static", "undercut", "match", "grudge", "bandit", "spsa", "volume", "rule"], "attack_share": 0.0, "begin": null}}
+{"episode": 12, "minutes": 0.6, "score": -9.9}
+{"episode": 24, "minutes": 1.3, "score": 15.53}
+{"episode": 36, "minutes": 2.1, "score": 16.64}
+{"episode": 48, "minutes": 3.0, "score": 17.88}
+{"episode": 60, "minutes": 3.7, "score": 18.09}
+{"episode": 72, "minutes": 4.5, "score": 17.32}
+{"episode": 84, "minutes": 5.2, "score": 17.77}
+{"episode": 96, "minutes": 5.9, "score": 17.96}
+{"episode": 108, "minutes": 6.7, "score": 18.15}
+{"episode": 120, "minutes": 7.4, "score": 18.23}
+{"episode": 132, "minutes": 8.1, "score": 18.46}
+{"episode": 144, "minutes": 8.9, "score": 18.72}
+{"episode": 156, "minutes": 9.6, "score": 18.85}
+{"episode": 168, "minutes": 10.3, "score": 18.57}
+{"episode": 180, "minutes": 11.1, "score": 18.8}
+{"episode": 192, "minutes": 11.8, "score": 18.75}
+{"episode": 204, "minutes": 12.5, "score": 18.73}
+{"episode": 216, "minutes": 13.3, "score": 18.84}
+{"episode": 228, "minutes": 14.1, "score": 19.01}
+{"episode": 240, "minutes": 14.9, "score": 19.09}
+{"done": true, "kept": 19.09}
