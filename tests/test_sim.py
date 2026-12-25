@@ -154,3 +154,11 @@ def test_copies_play_identical_games():
     a = play(leaning, 600, TRAINING, 3, copies=3, **kw).view(3, 200)
     assert torch.equal(a[0], a[1]) and torch.equal(a[0], a[2]) and a[0].std() > 0
     torch.testing.assert_close(a[0], play(leaning, 200, TRAINING, 3, **kw), atol=1e-3, rtol=1e-3)
+
+
+def test_hard_games_only_have_larger_jumps():
+    plain, hard = Market(4000, ("static",), seed=3), Market(4000, ("static",), seed=3, hard=0.25)
+    ratio = hard.jump_size / plain.jump_size
+    assert torch.allclose(hard.push, plain.push * ratio)
+    assert 0.2 < (ratio > 1).float().mean() < 0.3 and ratio.min() == 1 and 3 < ratio.max() <= 3.5
+    assert torch.equal(hard.jump_chance, plain.jump_chance)

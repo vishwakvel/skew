@@ -1,13 +1,13 @@
 import pytest
 import torch
-from skew.hidden import HIDDEN
+from skew.retired import RETIRED
 
-from skew.rivals import RIVALS, Rival
+from skew.rivals import DEVELOPMENT, RIVALS, TRAINING, Rival
 from skew.sim import Market
 from skew.views import Quote, View
 
-CLASH = set(RIVALS) & set(HIDDEN)
-RIVALS.update(HIDDEN)
+CLASH = {*TRAINING, *DEVELOPMENT} & set(RETIRED)
+RIVALS.update(RETIRED)
 torch.set_num_threads(2)
 G, R = 200, 3
 NOTHING = torch.zeros(G, R)
@@ -15,7 +15,7 @@ LEARNERS, GENERATORS = ("replier", "gradient", "breeder"), ("tree", "automaton")
 
 
 def rival(name, games=G, seed=0, copies=1):
-    return HIDDEN[name](games, R, torch.Generator().manual_seed(seed), copies)
+    return RETIRED[name](games, R, torch.Generator().manual_seed(seed), copies)
 
 
 def view(games=G, **known):
@@ -54,11 +54,11 @@ def market_quotes(name, seed=5, copies=1, steps=120):
 
 
 def test_the_set():
-    assert len(HIDDEN) == 8 and not CLASH
-    assert all(issubclass(c, Rival) and c.__doc__ and n == c.__name__.lower() for n, c in HIDDEN.items())
+    assert len(RETIRED) == 8 and not CLASH
+    assert all(issubclass(c, Rival) and c.__doc__ and n == c.__name__.lower() for n, c in RETIRED.items())
 
 
-@pytest.mark.parametrize("name", HIDDEN)
+@pytest.mark.parametrize("name", RETIRED)
 def test_quotes_in_the_market(name):
     q = market_quotes(name)
     assert q.shape == (120, G, R, 2) and torch.isfinite(q).all()
@@ -69,13 +69,13 @@ def test_quotes_in_the_market(name):
     assert q.mean((0, 3)).std() > 0.05  # seats differ
 
 
-@pytest.mark.parametrize("name", HIDDEN)
+@pytest.mark.parametrize("name", RETIRED)
 def test_copies_are_identical(name):
     q = market_quotes(name, copies=2)
     assert torch.equal(q[:, : G // 2], q[:, G // 2 :])
 
 
-@pytest.mark.parametrize("name", HIDDEN)
+@pytest.mark.parametrize("name", RETIRED)
 def test_leaves_the_view_alone(name):
     r, v = rival(name), view(inv=2, won=1, last_trade=1, last_move=0.5)
     before = {k: x.clone() for k, x in vars(v).items()}
@@ -84,7 +84,7 @@ def test_leaves_the_view_alone(name):
     assert all(torch.equal(x, before[k]) for k, x in vars(v).items())
 
 
-@pytest.mark.parametrize("name", set(HIDDEN) - {"tree"})
+@pytest.mark.parametrize("name", set(RETIRED) - {"tree"})
 def test_leans_against_inventory(name):
     a, b = (rival(name).quote(view(inv=i)) for i in (0, 2))
     assert (b[..., 0] <= a[..., 0]).all() and (b[..., 1] >= a[..., 1]).all()

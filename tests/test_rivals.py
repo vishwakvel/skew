@@ -39,7 +39,7 @@ def test_sets_do_not_overlap():
     assert TRAINING.count("generated") == 4
 
 
-@pytest.mark.parametrize("name", RIVALS)
+@pytest.mark.parametrize("name", [*TRAINING, *DEVELOPMENT])
 def test_every_rival_quotes_sensibly(name):
     r = rival(name)
     for k in range(60):
@@ -50,7 +50,7 @@ def test_every_rival_quotes_sensibly(name):
     assert -0.3 < q.median() < 4
 
 
-@pytest.mark.parametrize("name", set(RIVALS) - {"match", "copycat", "panicker"})
+@pytest.mark.parametrize("name", {*TRAINING, *DEVELOPMENT} - {"match", "copycat", "panicker"})
 def test_long_dealers_sell_cheaper_and_buy_dearer(name):
     a, b = (rival(name).quote(view(inv=i)) for i in (0, 3))
     assert (b[..., 0] < a[..., 0]).all() and (b[..., 1] > a[..., 1]).all()

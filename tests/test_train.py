@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 import skew.train as train
-from skew.agent import Agent
+from skew.agent import Agent, save
 from skew.sim import Market
 from skew.train import Plan
 from tests.test_sim import RULE
@@ -166,3 +166,34 @@ def test_the_recipe_trains_the_base_first_and_then_hardens_it(monkeypatch, tmp_p
     assert base.attack_share == 0 and base.begin is None
     assert final.attack_share > 0 and final.begin == str(base_path)
     assert base.seed != final.seed and base.rivals == final.rivals == train.POOL
+
+
+def test_networks_play_their_own_games_and_the_rest_are_unchanged():
+    nets = [Agent(seed=s) for s in (1, 2)]
+    with torch.no_grad():
+        for k, n in enumerate(nets):
+            n.out.weight.zero_()  # a constant price, different for each
+            n.out.bias.view(-1, 5)[:, :2] += k
+    n = [x.requires_grad_(False) for x in nets]
+    make = lambda networks: train.Population(torch.Generator().manual_seed(0), 4, networks)
+    quotes = {}
+    for name, networks in (("none", []), ("two", n)):
+        m = Market(100, ("static",), seed=1)
+        p = make(networks)
+        p.join(m, 0.4)
+        assert m.guest_seat.sum() == 40
+        quotes[name] = m.guest(m.view(1)).ask
+    assert p.evolving == 20
+    alone = [x.maker()(Market(100, ("static",), seed=1).view(1)).ask for x in n]
+    torch.testing.assert_close(quotes["two"][20:30], alone[0][20:30])
+    torch.testing.assert_close(quotes["two"][30:40], alone[1][30:40])
+    assert torch.equal(quotes["two"][:20], quotes["none"][:20])
+    assert torch.equal(quotes["two"][40:], quotes["none"][40:])
+    p.record(m, torch.where(torch.arange(100) < 20, 1.0, -99.0))
+    assert p.met.sum() == 20 and p.harm.sum() == -20  # networks' games are not blamed on the settings
+
+
+def test_training_against_saved_networks_runs_across_chunks(tmp_path):
+    save(Agent(seed=5), tmp_path / "net.pt")
+    plan = Plan(seed=2, attack_share=0.5, networks=(str(tmp_path / "net.pt"),), **SMALL)
+    assert torch.isfinite(train.train(plan, tmp_path / "a.pt").out.weight).all()

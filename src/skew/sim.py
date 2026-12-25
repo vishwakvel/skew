@@ -41,14 +41,16 @@ class Market:
         rival_rule: Tensor | None = None,
         jitter: float = 0.3,
         copies: int = 1,
+        hard: float = 0.0,
     ):
         """With `copies`, the first games/copies games are repeated, luck included, so that
-        different makers can be compared on identical games."""
+        different makers can be compared on identical games. `hard` is the share of games whose
+        price jumps are up to 3.5 times as large as on the coin they come from."""
         if games % copies:
             raise ValueError("games must divide evenly into copies")
         self.copies = copies
         self.games, self.gen = games, torch.Generator().manual_seed(seed)
-        self._draw_settings(markets, skill, jitter)
+        self._draw_settings(markets, skill, jitter, hard)
         self._seat_rivals(rivals, seed, n_rivals, rival_rule)
         zero, both = torch.zeros(games), torch.full((games, DEALERS, 2), 0.7)
         self.inv = torch.zeros(games, DEALERS)
@@ -69,7 +71,7 @@ class Market:
     def _repeat(self, x: Tensor) -> Tensor:
         return x.repeat(self.copies, *[1] * (x.ndim - 1)) if self.copies > 1 else x
 
-    def _draw_settings(self, markets: Path, skill: float | None, jitter: float) -> None:
+    def _draw_settings(self, markets: Path, skill: float | None, jitter: float, hard: float) -> None:
         coins = list(json.loads(markets.read_text()).values())
         names = ("impact", "one_sided", "persist", "drift", "vol", "push")
         table = torch.tensor([[c[k] for k in names] for c in coins])
@@ -88,6 +90,9 @@ class Market:
         chance, self.jump_start, self.jump_size = torch.cat(jumps)[row].unbind(1)
         u = self.rand()
         self.jump_chance = chance * (u**3 if skill is None else skill)
+        if hard:
+            larger = torch.where(self.rand() < hard, 1 + 2.5 * self.rand(), 1.0)
+            self.jump_size, self.push = self.jump_size * larger, self.push * larger
         # Public trades cannot reveal these, so they are drawn from wide ranges.
         self.arrive = 0.5 + 0.4 * self.rand()
         self.picky = 4 + 8 * self.rand()
@@ -299,6 +304,8 @@ class Market:
 
     def detach(self) -> None:
         """Cut gradients here, for training on long games in pieces."""
+        if hasattr(self.guest, "detach"):
+            self.guest.detach()
         for thing in (self, *(rival for _, rival in self.rivals)):
             for name, value in vars(thing).items():
                 if isinstance(value, Tensor) and value.requires_grad:

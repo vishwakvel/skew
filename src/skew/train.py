@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import torch
@@ -22,13 +22,15 @@ from torch import Tensor, nn
 from skew.agent import Agent, at_inventory, load, market_inputs, save
 from skew.baselines import SPECS, tuned_rule
 from skew.data import CONFIGS
+from skew.retired import RETIRED
 from skew.rivals import RIVALS, TRAINING
 from skew.sim import DEALERS, Market, play
-from skew.views import CAP
+from skew.views import CAP, Quote, View
 
 REWARD_UNIT = 0.3  # keeps rewards near size 1
 # random generated rivals were tried and added nothing, so the agent trains without them
 POOL = tuple(r for r in TRAINING if r != "generated")
+RIVALS.update(RETIRED)
 KINDS = sorted(c.__name__ for c in RIVALS.values())
 MAX_ROLLBACKS = 3
 ATTACK_WIDTH = 1.5 * SPECS["rule"].width  # attackers look further afield than makers do
@@ -56,6 +58,8 @@ class Plan:
     hidden: bool = True
     rivals: tuple[str, ...] = POOL
     attack_share: float = 0.0  # share of games that include an attacker
+    hard: float = 0.0  # share of games with larger price jumps
+    networks: tuple[str, ...] = ()  # saved attackers that get half of the attackers' games
     begin: str | None = None  # carry on from this saved agent
 
 
@@ -69,11 +73,36 @@ class Rollout:
     state: Tensor | None
 
 
-class Population:
-    """Attackers that evolve during training. Each is a row of settings for the tuned rule."""
+class Crowd:
+    """One guest made of several: a maker for all games, except stretches that networks play."""
 
-    def __init__(self, gen: torch.Generator, size: int = 48):
-        self.gen, self.size = gen, size
+    def __init__(self, maker, players: list, begin: int, each: int):
+        self.maker, self.players, self.begin, self.each = maker, players, begin, each
+
+    def __call__(self, v: View) -> Quote:
+        parts = [self.maker(v)]
+        for k, player in enumerate(self.players):
+            a = self.begin + k * self.each
+            parts.append(player(View(*(getattr(v, f.name)[a : a + self.each] for f in fields(View)))))
+        end = self.begin + len(self.players) * self.each
+        merge = lambda name: torch.cat(
+            [getattr(parts[0], name)[: self.begin]]
+            + [getattr(p, name) for p in parts[1:]]
+            + [getattr(parts[0], name)[end:]]
+        )
+        return Quote(*(merge(f.name) for f in fields(Quote)))
+
+    def detach(self) -> None:
+        for player in self.players:
+            player.detach()
+
+
+class Population:
+    """Attackers that evolve during training. Each is a row of settings for the tuned rule.
+    Saved networks may join them. Those stay as they are."""
+
+    def __init__(self, gen: torch.Generator, size: int = 48, networks: list[Agent] = ()):
+        self.gen, self.size, self.networks = gen, size, networks
         self.start, self.width = SPECS["rule"].start, ATTACK_WIDTH
         self.rows = self._fresh(size)
         self._forget()
@@ -85,13 +114,17 @@ class Population:
         self.harm, self.met = torch.zeros(self.size), torch.zeros(self.size)
 
     def join(self, m: Market, share: float) -> None:
-        where = torch.arange(m.games) < round(share * m.games)
+        attacked = round(share * m.games)
+        each = attacked // 2 // len(self.networks) if self.networks else 0
+        self.evolving = attacked - each * len(self.networks)  # the first games are theirs
         self.who = torch.randint(self.size, (m.games,), generator=self.gen)
-        m.seat_guest(tuned_rule(self.rows[self.who]), where)
+        players = [n.maker() for n in self.networks]
+        crowd = Crowd(tuned_rule(self.rows[self.who]), players, self.evolving, each)
+        m.seat_guest(crowd, torch.arange(m.games) < attacked)
 
     def record(self, m: Market, score: Tensor) -> None:
-        who = self.who[m.guest_seat]
-        self.harm.index_add_(0, who, -score[m.guest_seat])
+        who = self.who[: self.evolving]
+        self.harm.index_add_(0, who, -score[: self.evolving])
         self.met.index_add_(0, who, torch.ones(len(who)))
 
     def evolve(self) -> None:
@@ -190,14 +223,15 @@ def teach(critic, opt, seen: Tensor, target: Tensor, batches: int, gen) -> None:
 @torch.no_grad()
 def check(agent: Agent, plan: Plan, rule: Tensor) -> float:
     """Score on training rivals, always on the same games."""
-    return play(agent.maker(), 8000, plan.rivals, seed=777, rival_rule=rule).mean().item()
+    return play(agent.maker(), 8000, plan.rivals, seed=777, rival_rule=rule, hard=plan.hard).mean().item()
 
 
 def train(plan: Plan, path: Path) -> Agent:
     """Train one agent and save the version that scored best against training rivals."""
     gen, rule = torch.Generator().manual_seed(plan.seed), rival_rule()
     agent = load(Path(plan.begin)).train() if plan.begin else Agent(plan.seed, plan.memory, plan.hidden)
-    attackers = Population(gen) if plan.attack_share else None
+    networks = [load(Path(p)).requires_grad_(False) for p in plan.networks]
+    attackers = Population(gen, networks=networks) if plan.attack_share else None
     critic = new_critic(plan.seed)
     with torch.random.fork_rng():
         torch.manual_seed(plan.seed)
@@ -220,7 +254,9 @@ def train(plan: Plan, path: Path) -> Agent:
     for i in range(plan.episodes):
         for group in opt.param_groups:
             group["lr"] = slow * plan.lr * max(0.05, 1 - i / plan.episodes)
-        m = Market(plan.games, plan.rivals, seed=(plan.seed + 1) * 10_000_019 + i, rival_rule=rule)
+        m = Market(
+            plan.games, plan.rivals, seed=(plan.seed + 1) * 10_000_019 + i, rival_rule=rule, hard=plan.hard
+        )
         state, hidden, earned = None, lasting_facts(m), torch.zeros(plan.games)
         if attackers:
             attackers.join(m, plan.attack_share)

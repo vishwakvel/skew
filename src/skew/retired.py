@@ -187,7 +187,6 @@ class Automaton(Rival):
         self.mood = self.table.gather(2, (self.EVENTS * self.mood + event)[..., None])[..., 0]
 
 
-HIDDEN: dict[str, type[Rival]] = {
-    c.__name__.lower(): c
-    for c in (Laggard, Unwinder, Drawdown, Replier, Gradient, Breeder, Tree, Automaton)
+RETIRED: dict[str, type[Rival]] = {
+    c.__name__.lower(): c for c in (Laggard, Unwinder, Drawdown, Replier, Gradient, Breeder, Tree, Automaton)
 }
