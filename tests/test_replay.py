@@ -86,18 +86,21 @@ def test_value_is_the_summary_plus_bonus():
 
 
 def test_gradient_matches_finite_differences():
-    b = fast.outcomes([busy_market(1)])
+    b = fast.outcomes([busy_market(1), busy_market(2)])
     b = fast.part(b, slice(None), slice(100, 130))
-    table = torch.tensor(random_table(1)[None, 100:130], dtype=torch.float64).requires_grad_()
-    score = lambda x: fast.value(x, b, bonus=torch.tensor([1.5]), risk=0.001).sum()
-    g = torch.autograd.grad(score(table), table)[0]
-    big = g.abs().flatten().argsort(descending=True)[torch.arange(0, 400, 20)]
-    for i in big.tolist():
-        step = torch.zeros_like(table).flatten()
-        step[i] = 1e-5
-        with torch.no_grad():
-            slope = (score(table + step.view_as(table)) - score(table - step.view_as(table))) / 2e-5
-        assert slope.item() == pytest.approx(g.flatten()[i].item(), rel=2e-2, abs=1e-5)
+    table = torch.tensor(np.stack([random_table(s)[100:130] for s in (1, 2)])).requires_grad_()
+    bonus, start = torch.tensor([1.5, 3.0]), torch.softmax(-0.7 * torch.arange(-6, 7.0).abs(), 0)
+    score = fast.objective(table, b, bonus, 0.001, start)
+    brute = lambda x: (fast.value(x, b, bonus, 0.001) * start).sum(1).mean()
+    assert score.item() == pytest.approx(brute(table).item(), rel=1e-6)
+    g = torch.autograd.grad(score, table)[0]
+    for action in range(5):  # the largest slopes of every kind of choice
+        size = g[..., action].abs().flatten()
+        for i in size.argsort(descending=True)[:60:6].tolist():
+            step = torch.zeros_like(table)
+            step[..., action].view(-1)[i] = 1e-5
+            slope = (brute(table.detach() + step) - brute(table.detach() - step)) / 2e-5
+            assert g[..., action].flatten()[i].item() == pytest.approx(slope.item(), rel=1e-2, abs=1e-6)
 
 
 def test_one_tick_spread_gives_equal_results():

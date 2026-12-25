@@ -9,8 +9,15 @@ An inventory state has three parts: what we know we hold, and whether there is a
 we have not heard of yet.
 """
 
+import ctypes
+import os
+import subprocess
+import zlib
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields
+from functools import cache
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -124,27 +131,22 @@ def part(b: Batch, which, seconds: slice = slice(None)) -> Batch:
 # --- stepping through inventories ---
 
 
-def _build_states():
-    """Where every state goes, for hedging or not, and each result on the ask and on the bid."""
-    known, sale, purchase = (x.flatten() for x in torch.meshgrid(
-        torch.arange(-CAP, CAP + 1), torch.arange(2), torch.arange(2), indexing="ij"
-    ))  # fmt: skip
-    truth = known - sale + purchase
-    cut = torch.stack([torch.zeros_like(known), torch.where(truth * known > 0, known.sign(), 0)], 1)
-    k = known[:, None] - cut
-    can_sell = (sale[:, None] == 0) & (k > -CAP)
-    can_buy = (purchase[:, None] == 0) & (k < CAP)
-    after = (k + (purchase - sale)[:, None])[:, :, None, None].expand(-1, -1, 3, 3)
-    sold, bought = torch.meshgrid(torch.arange(3), torch.arange(3), indexing="ij")
-    after = (after - (sold == KNOWN).long() + (bought == KNOWN).long()).clamp(-CAP, CAP)
-    to = (after + CAP) * 4 + (sold == LATE).long() * 2 + (bought == LATE).long()
-    return known, truth[:, None] - cut, cut, can_sell, can_buy, to
-
-
-KNOWN_AT, HOLDS, CUT, CAN_SELL, CAN_BUY, GOES_TO = _build_states()
-STATES = len(KNOWN_AT)  # 13 known inventories, times 4
-SETTLED = (torch.arange(LEVELS)) * 4  # the states with nothing unheard of
-START = CAP * 4  # flat
+@cache
+def _sweep(kind: torch.dtype):
+    """The inner loop, compiled once from sweep.c for floats or doubles."""
+    source, real = Path(__file__).with_name("sweep.c"), "float" if kind == torch.float32 else "double"
+    name = f"skew_{zlib.crc32(source.read_bytes()):08x}_{real}_{os.getuid()}.so"
+    built = source.with_name("__pycache__") / name
+    if not built.exists():
+        built.parent.mkdir(exist_ok=True)
+        fresh = built.with_suffix(f".{os.getpid()}")
+        flags = ["-O3", "-shared", "-fPIC", f"-DREAL={real}"]
+        subprocess.run(["cc", *flags, str(source), "-o", str(fresh)], check=True)
+        fresh.replace(built)  # several processes may get here at once
+    run = ctypes.CDLL(str(built)).sweep
+    many = ctypes.c_void_p
+    run.argtypes = [ctypes.c_int64] * 2 + [many] * 11 + [ctypes.c_double] + [many] * 4
+    return run
 
 
 def _side(table: Tensor, b: Batch, k: int) -> tuple[Tensor, Tensor]:
@@ -161,57 +163,64 @@ def _side(table: Tensor, b: Batch, k: int) -> tuple[Tensor, Tensor]:
     return torch.stack([1 - early - late, early, late], -1), pick(gain)
 
 
-def _terms(table: Tensor, b: Batch):
-    """Per [window, second, state, hedged]: chances for the ask and the bid, and expected money."""
+def _parts(table: Tensor, b: Batch) -> tuple[Tensor, ...]:
+    """Each side's chances and gains, and the chance of hedging, by known inventory."""
     if table.shape != (*b.move.shape, LEVELS, 5):
         raise ValueError("the table must be [window, second, 13, 5]")
-    row = KNOWN_AT + CAP
-    nothing = torch.tensor([1.0, 0.0, 0.0], dtype=table.dtype)
-    chances, money = [], 0.0
-    for k, can in enumerate((CAN_SELL, CAN_BUY)):
-        p, g = _side(table, b, k)
-        chances.append(torch.where(can[..., None], p[:, :, row, None], nothing))
-        money = money + g[:, :, row, None] * can
-    held = (b.move - b.funding).to(table.dtype)
-    money = money + held[:, :, None, None] * HOLDS
-    price = torch.where(CUT > 0, b.sell[:, :, None, None], 0) + torch.where(
-        CUT < 0, b.buy[:, :, None, None], 0
-    )
-    hedge = torch.sigmoid(table[:, :, row, 2]) * (CUT[:, 1] != 0)
-    return chances, money - price, hedge
+    ask, sold = _side(table, b, 0)
+    bid, bought = _side(table, b, 1)
+    return ask, bid, sold, bought, torch.sigmoid(table[..., 2])
 
 
+def _run(parts, b: Batch, bonus: Tensor, risk: float, start: Tensor | None = None, slopes=None, totals=None):
+    """Values of every starting inventory, [window, 13]. Windows are shared out between threads."""
+    kind, (n, seconds) = parts[0].dtype, b.move.shape
+    ready = [x.detach().to(kind).contiguous() for x in (*parts, b.move, b.sell, b.buy, b.funding)]
+    ready += [x.detach().to(kind).contiguous() for x in (b.spread_bps, bonus)]
+    if any(len(x) != n for x in ready):
+        raise ValueError("one row per window is needed")
+    values = torch.zeros(n, LEVELS, dtype=torch.float64)
+    begin = None if start is None else start.to(torch.float64).contiguous()
+    run, at_row = _sweep(kind), lambda x, k: None if x is None else x[k:].data_ptr()
+
+    def share(k: int, m: int) -> int:
+        each = None if slopes is None else (ctypes.c_void_p * 5)(*(x[k:].data_ptr() for x in slopes))
+        first = None if begin is None else begin.data_ptr()
+        rows = [x[k:].data_ptr() for x in ready]
+        return run(m, seconds, *rows, risk, first, values[k:].data_ptr(), each, at_row(totals, k))
+
+    size = -(-n // torch.get_num_threads())
+    jobs = [(k, min(size, n - k)) for k in range(0, n, size)]
+    with ThreadPoolExecutor(len(jobs)) as pool:
+        if any(pool.map(share, *zip(*jobs))):
+            raise MemoryError("the replay ran out of memory")
+    return values.to(kind)
+
+
+@torch.no_grad()
 def value(table: Tensor, b: Batch, bonus: Tensor, risk: float) -> Tensor:
     """Expected profit in basis points, plus `bonus` for every fill, minus `risk` per second for
     inventory squared (in spreads). One number for each starting inventory: [window, 13]."""
-    (ask, bid), money, hedge = _terms(table, b)
-    bonus = bonus.to(table.dtype)[:, None, None, None]
-    money = money + bonus * (2 - ask[..., NONE] - bid[..., NONE])
-    money = money - risk * b.spread_bps[:, None, None, None] * HOLDS**2
-    both = (ask[..., None] * bid[..., None, :]).flatten(-2)  # nine results
-    to = GOES_TO.flatten()
-    later = torch.zeros(len(table), STATES, dtype=table.dtype)
-    for s in reversed(range(table.shape[1])):
-        ahead = (later[:, to].view(len(table), STATES, 2, 9) * both[:, s]).sum(-1) + money[:, s]
-        later = ahead[..., 0] + hedge[:, s] * (ahead[..., 1] - ahead[..., 0])
-    return later[:, SETTLED]
+    return _run(_parts(table, b), b, bonus, risk)
+
+
+def objective(table: Tensor, b: Batch, bonus: Tensor, risk: float, start: Tensor) -> Tensor:
+    """Average value over windows, starting from inventories with chances `start` [13].
+
+    The gradient is exact. It comes from how likely each state is and what follows it, because
+    tracing every step would be far slower.
+    """
+    parts = _parts(table, b)
+    slopes = [torch.zeros_like(x) for x in parts]
+    total = (_run(parts, b, bonus, risk, start, slopes) * start.to(table.dtype)).sum()
+    surrogate = sum((x * g).sum() for x, g in zip(parts, slopes))
+    return (surrogate + (total - surrogate).detach()) / len(table)
 
 
 @torch.no_grad()
 def summary(table: Tensor, b: Batch) -> dict[str, Tensor]:
     """Exact expected fills, hedges, profit and average inventory size, starting flat."""
-    (ask, bid), money, hedge = _terms(table, b)
-    both = (ask[..., None] * bid[..., None, :]).flatten(-2)
-    n = len(table)
-    here = torch.zeros(n, STATES, dtype=table.dtype)
-    here[:, START] = 1
-    out = {k: torch.zeros(n, dtype=table.dtype) for k in ("fills", "hedges", "profit", "held")}
-    to = GOES_TO.flatten()
-    for s in range(table.shape[1]):
-        chance = torch.stack([here * (1 - hedge[:, s]), here * hedge[:, s]], -1)
-        out["hedges"] += chance[..., 1].sum(1)
-        out["profit"] += (chance * money[:, s]).sum((1, 2))
-        out["fills"] += (chance * (2 - ask[:, s, ..., NONE] - bid[:, s, ..., NONE])).sum((1, 2))
-        out["held"] += (chance * HOLDS.abs()).sum((1, 2)) / table.shape[1]
-        here = torch.zeros_like(here).index_add_(1, to, (chance[..., None] * both[:, s]).flatten(1))
-    return out
+    totals, flat = torch.zeros(len(table), 4, dtype=torch.float64), torch.zeros(LEVELS)
+    flat[CAP] = 1
+    _run(_parts(table, b), b, torch.zeros(len(table)), 0.0, flat, totals=totals)
+    return dict(zip(("fills", "hedges", "profit", "held"), totals.to(table.dtype).unbind(1)))
