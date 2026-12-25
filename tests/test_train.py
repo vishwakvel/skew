@@ -165,6 +165,8 @@ def test_the_recipe_trains_the_base_first_and_then_hardens_it(monkeypatch, tmp_p
     assert base_path == tmp_path / "base_11.pt" and final_path == tmp_path / "final_11.pt"
     assert base.attack_share == 0 and base.begin is None
     assert final.attack_share > 0 and final.begin == str(base_path)
+    assert len(final.networks) == 8 and not base.networks
+    assert base.hard == final.hard == train.HARD
     assert base.seed != final.seed and base.rivals == final.rivals == train.POOL
 
 

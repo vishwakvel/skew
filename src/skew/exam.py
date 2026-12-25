@@ -26,13 +26,15 @@ from skew.agent import load
 from skew.attack import fixed_attack, search_network, search_rule
 from skew.baselines import SPECS, Maker
 from skew.data import CONFIGS
+from skew.retired import RETIRED
 from skew.rivals import DEVELOPMENT, RIVALS, TRAINING
 from skew.sim import MARKETS, Market
 from skew.train import rival_rule
 
 ROOT = CONFIGS.parent
-LOCK, RESULT = "exams/sim_exam.json", "exams/sim_exam_result.json"
-JOURNAL = "exams/sim_exam_jobs.jsonl"
+# the second exam: the first is kept in exams/first
+LOCK, RESULT = "exams/sim_exam_2.json", "exams/sim_exam_2_result.json"
+JOURNAL = "exams/sim_exam_2_jobs.jsonl"
 TEST_MARKETS = CONFIGS / "markets_heldout.json"
 LEAD, KINDS_NEEDED = 0.10, 6
 WORST_ATTACK, NORMAL_LOSS = 0.0, 0.05
@@ -155,7 +157,10 @@ def _hashes(root: Path, patterns: Sequence[str]) -> dict[str, str]:
     return {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
 
 
-PARTS = {"code": ("src/skew/*.py", "configs/*.json", "pyproject.toml", "uv.lock"), "agents": ("agents/*.pt",)}
+PARTS = {
+    "code": ("src/skew/*.py", "configs/*.json", "attackers/*.pt", "pyproject.toml", "uv.lock"),
+    "agents": ("agents/*.pt",),
+}
 
 
 VERSIONS = {"python": platform.python_version(), "torch": torch.__version__, "machine": platform.machine()}
@@ -216,7 +221,7 @@ def start(root: Path) -> Path:
 def hidden() -> dict:
     from skew.hidden import HIDDEN
 
-    if len(HIDDEN) != 8 or set(HIDDEN) & {*TRAINING, *DEVELOPMENT}:
+    if len(HIDDEN) != 8 or set(HIDDEN) & {*TRAINING, *DEVELOPMENT, *RETIRED}:
         raise Changed("there must be 8 hidden rivals with names of their own")
     return HIDDEN
 
@@ -382,7 +387,7 @@ def main(command: str) -> None:
             if command == "lock-agents":
                 return lock(ROOT, "agents")
             path = start(ROOT)
-            out = sit(agents, kinds, TEST_MARKETS, 6_000_000_000, ROOT / JOURNAL)
+            out = sit(agents, kinds, TEST_MARKETS, 6_100_000_000, ROOT / JOURNAL)
             path.write_text(json.dumps(json.loads(path.read_text()) | out, indent=1) + "\n")
             show(out)
         case "rehearse":

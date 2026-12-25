@@ -309,7 +309,9 @@ def follow_recipe(seed: int, folder: Path) -> None:
     recipe = json.loads((CONFIGS / "recipe.json").read_text())
     base, final = folder / f"base_{seed}.pt", folder / f"final_{seed}.pt"
     train(Plan(seed=seed, **recipe["base"]), base)
-    train(Plan(seed=seed + recipe["attack_seed_offset"], begin=str(base), **recipe["attack"]), final)
+    networks = tuple(str(p) for p in sorted((CONFIGS.parent / "attackers").glob("*.pt")))
+    seed += recipe["attack_seed_offset"]
+    train(Plan(seed=seed, begin=str(base), networks=networks, **recipe["attack"]), final)
 
 
 if __name__ == "__main__":
