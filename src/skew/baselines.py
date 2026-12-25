@@ -202,8 +202,8 @@ GAMES_A_TRY, FINAL_GAMES, RESTARTS = 256, 40_000, 4
 
 def _tune_one(job: tuple[str, int, list[float], list[float] | None]) -> dict:
     """One search for one formula against the training rivals: from scratch, or from known settings."""
-    from skew.rivals import TRAINING
     from skew.sim import play
+    from skew.train import HARD, POOL
 
     torch.set_num_threads(2)
     name, seed, rival_rule, known = job
@@ -213,7 +213,7 @@ def _tune_one(job: tuple[str, int, list[float], list[float] | None]) -> dict:
         n = len(settings)
         games = GAMES_A_TRY if n > 2 else FINAL_GAMES // n
         maker = spec.build(settings.repeat_interleave(games, 0))
-        return play(maker, n * games, TRAINING, seed, rival_rule=rival_rule, copies=n).view(n, games)
+        return play(maker, n * games, POOL, seed, rival_rule=rival_rule, copies=n, hard=HARD).view(n, games)
 
     began = time.monotonic()
     if known is None:
@@ -241,19 +241,24 @@ def main() -> None:
         _search_again(pool, rival, found)
 
 
-def tune_gated() -> None:
-    """Start from each of the four best tuned rules, then twice more from the winner."""
+def retune() -> None:
+    """Tune every formula again on the agent's own training games. The rival rule stays as it is.
+
+    Starts from each formula's four best earlier settings, then twice more from the winner."""
     from concurrent.futures import ProcessPoolExecutor
 
     path = CONFIGS / "rules.json"
     rules = json.loads(path.read_text())
-    gate, rival = SPECS["gated"].start[12:].tolist(), rules["rival_rule"]
     best_first = lambda tries: sorted(tries, key=lambda t: -t["score"])
-    with ProcessPoolExecutor(4) as pool:
-        jobs = [("gated", k, rival, rules["rule"][k]["settings"] + gate) for k in range(RESTARTS)]
-        found = best_first(pool.map(_tune_one, jobs))
-        again = [("gated", RESTARTS + k, rival, found[0]["settings"]) for k in range(2)]
-        rules["gated"] = best_first([*found, *pool.map(_tune_one, again)])
+    job = lambda name, k, settings: (name, k, rules["rival_rule"], settings)
+    with ProcessPoolExecutor(5) as pool:
+        first = [job(n, k, rules[n][k]["settings"]) for n in SPECS for k in range(RESTARTS)]
+        done = list(pool.map(_tune_one, first))
+        found = {n: best_first(t for j, t in zip(first, done) if j[0] == n) for n in SPECS}
+        again = [job(n, RESTARTS + k, found[n][0]["settings"]) for n in SPECS for k in range(2)]
+        for j, t in zip(again, pool.map(_tune_one, again)):
+            found[j[0]].append(t)
+    rules |= {n: best_first(t) for n, t in found.items()}
     path.write_text(json.dumps(rules, indent=1) + "\n")
 
 
@@ -308,7 +313,7 @@ def stress() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"tune": main, "tune-gated": tune_gated, "stress": stress}
+    commands = {"tune": main, "retune": retune, "stress": stress}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
-        sys.exit("usage: python -m skew.baselines tune|tune-gated|stress")
+        sys.exit("usage: python -m skew.baselines tune|retune|stress")
     commands[sys.argv[1]]()

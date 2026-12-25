@@ -16,10 +16,11 @@ from torch import Tensor, nn
 from skew.agent import Agent
 from skew.baselines import SPECS, Maker, gated_rule, tune, tuned_rule
 from skew.data import CONFIGS
-from skew.rivals import TRAINING
 from skew.sim import LOWEST_QUOTE, MARKETS, Market
 from skew.views import Quote, View
 from skew.train import (
+    HARD,
+    POOL,
     ATTACK_WIDTH,
     REWARD_UNIT,
     Plan,
@@ -177,7 +178,7 @@ def _rule_attacker(job: tuple[list[float], int]) -> list[float]:
 def _attacked_score(settings: Tensor, attackers: Tensor, games: int, seed: int) -> Tensor:
     """Each row of settings plays the same games, some with one of the attackers in them."""
     n = len(settings)
-    m = Market(n * games, TRAINING, seed, rival_rule=rival_rule(), copies=n)
+    m = Market(n * games, POOL, seed, rival_rule=rival_rule(), copies=n, hard=HARD)
     index = torch.arange(games).repeat(n)
     m.seat_guest(tuned_rule(attackers[index % len(attackers)]), index < SHARE * games)
     maker, total = gated_rule(settings.repeat_interleave(games, 0)), torch.zeros(n * games)

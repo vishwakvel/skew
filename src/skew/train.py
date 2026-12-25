@@ -29,8 +29,9 @@ from skew.views import CAP, Quote, View
 
 REWARD_UNIT = 0.3  # keeps rewards near size 1
 # random generated rivals were tried and added nothing, so the agent trains without them
-POOL = tuple(r for r in TRAINING if r != "generated")
+POOL = (*(r for r in TRAINING if r != "generated"), *RETIRED)
 RIVALS.update(RETIRED)
+HARD = 0.25  # share of training games with larger price jumps than on the coin they come from
 KINDS = sorted(c.__name__ for c in RIVALS.values())
 MAX_ROLLBACKS = 3
 ATTACK_WIDTH = 1.5 * SPECS["rule"].width  # attackers look further afield than makers do
@@ -58,7 +59,7 @@ class Plan:
     hidden: bool = True
     rivals: tuple[str, ...] = POOL
     attack_share: float = 0.0  # share of games that include an attacker
-    hard: float = 0.0  # share of games with larger price jumps
+    hard: float = HARD
     networks: tuple[str, ...] = ()  # saved attackers that get half of the attackers' games
     begin: str | None = None  # carry on from this saved agent
 
