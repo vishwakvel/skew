@@ -59,6 +59,7 @@ class Plan:
     checks: int = 20
     memory: bool = True
     hidden: bool = True
+    blind: tuple[str, ...] = ()  # groups of real-market inputs to hide from the agent
     rivals: tuple[str, ...] = POOL
     attack_share: float = 0.0  # share of games that include an attacker
     hard: float = HARD
@@ -287,7 +288,7 @@ def train(plan: Plan, path: Path) -> Agent:
     if not (plan.sim or plan.real):
         raise ValueError("nowhere to practise")
     gen = torch.Generator().manual_seed(plan.seed)
-    fresh = lambda: Agent(plan.seed, plan.memory, plan.hidden, real=plan.real)
+    fresh = lambda: Agent(plan.seed, plan.memory, plan.hidden, real=plan.real, blind=plan.blind)
     agent = load(Path(plan.begin)).train() if plan.begin else fresh()
     if plan.real and not agent.config["real"]:
         raise ValueError("this agent has no inputs for real markets")

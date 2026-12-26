@@ -4,6 +4,7 @@ Memory reads the market only. The network then answers for every inventory level
 current one is looked up, so recorded markets can later be scored at all levels in one pass.
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import torch
@@ -28,15 +29,23 @@ def market_inputs(v: View) -> Tensor:
 
 INPUTS = 16
 REAL_INPUTS = INPUTS + 15  # what only real markets have, the bonus, and which arena this is
+GROUPS = {"book": [16], "bitcoin": [19, 20, 21, 22]}  # inputs that can be blanked, to see if they matter
 
 
 class Agent(nn.Module):
     def __init__(
-        self, seed: int = 0, memory: bool = True, hidden: bool = True, size: int = 80, real: bool = False
+        self,
+        seed: int = 0,
+        memory: bool = True,
+        hidden: bool = True,
+        size: int = 80,
+        real: bool = False,
+        blind: Sequence[str] = (),
     ):
         super().__init__()
-        self.config = {"memory": memory, "hidden": hidden, "size": size, "real": real}
+        self.config = {"memory": memory, "hidden": hidden, "size": size, "real": real, "blind": list(blind)}
         self.inputs = REAL_INPUTS if real else INPUTS
+        self.blank = [i for group in blind for i in GROUPS[group]]
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             if hidden:
@@ -58,6 +67,8 @@ class Agent(nn.Module):
         The simulator gives only the first inputs, and the rest are then blank."""
         if x.shape[1] < self.inputs:
             x = nn.functional.pad(x, (0, self.inputs - x.shape[1]))
+        if self.blank:
+            x = x.index_fill(1, torch.tensor(self.blank), 0.0)
         y = x
         if self.config["hidden"]:
             y = torch.tanh(self.read(x))

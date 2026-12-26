@@ -122,3 +122,22 @@ def test_checkpoint_of_a_new_agent_round_trips(tmp_path):
     b = load(tmp_path / "a.pt")
     x = torch.randn(2, a.inputs)
     assert torch.equal(a(x, None)[0], b(x, None)[0]) and np.isclose(b.inputs, INPUTS + len(EXTRA) + 2)
+
+
+@pytest.mark.parametrize(
+    "group, names", [("book", ["imbalance"]), ("bitcoin", ["btc_1", "btc_5", "btc_30", "btc_300"])]
+)
+def test_a_blind_agent_ignores_exactly_its_group(group, names, practice, tmp_path):
+    train(Plan(sim=False, real=True, blind=(group,), **SMALL), tmp_path / "a.pt")
+    agent = load(tmp_path / "a.pt")
+    b = batch(2)
+    x = ra.real_inputs(b, torch.tensor([1.0, 3.0]))
+    before = ra.tables(agent, x)
+    for k, name in enumerate(EXTRA):
+        b.seen[..., NAMES.index(name)] += 0.37
+        changed = not torch.equal(ra.real_inputs(b, torch.tensor([1.0, 3.0])), x)
+        assert changed
+        same = torch.equal(ra.tables(agent, ra.real_inputs(b, torch.tensor([1.0, 3.0]))), before)
+        assert same == (name in names), name
+        b.seen[..., NAMES.index(name)] -= 0.37
+        b.seen = batch(2).seen
