@@ -13,6 +13,7 @@ its cost at every volume.
 import json
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import date
 from functools import cache
@@ -228,7 +229,7 @@ def score(maker: Maker, b: Batch, bonus: float) -> float:
     return total / len(b.move)
 
 
-TRY_ON, CHECK_ON = 192, 1536  # windows
+TRY_ON, CHECK_ON, FINAL_ON = 192, 1536, 4096  # windows
 
 
 def _tune_one(job: tuple[str, float, int]) -> dict:
@@ -287,14 +288,33 @@ def jobs() -> list[dict]:
     ]
 
 
+def _rescore(t: dict) -> dict:
+    torch.set_num_threads(2)
+    data, labels = fetch(FIT)
+    late = rows_of(labels, later=True)
+    rows = late if t["name"] == "prediction" else torch.arange(len(labels))
+    pick = rows[torch.randperm(len(rows), generator=torch.Generator().manual_seed(-1))[:FINAL_ON]]
+    some = part(data, pick.sort().values)
+    return t | {"score": score(SPECS[t["name"]].build(torch.tensor(t["settings"])), some, t["bonus"])}
+
+
 def gather(folder: Path) -> None:
-    """Keep the best search for each formula and bonus."""
+    """Score every search on the same fresh windows, and keep the best for each formula and bonus."""
+    tries = [
+        json.loads(p.read_text()) | {"name": n} for n in SPECS for p in sorted(folder.glob(f"{n}_*.json"))
+    ]
+    if len(tries) != len(jobs()):
+        raise ValueError(f"{len(tries)} searches, not {len(jobs())}")
+    with ProcessPoolExecutor(4) as pool:
+        tries = list(pool.map(_rescore, tries))
     found = {}
     for n in SPECS:
-        tries = [json.loads(p.read_text()) for p in folder.glob(f"{n}_*.json")]
-        found[n] = [max((t for t in tries if t["bonus"] == x), key=lambda t: t["score"]) for x in BONUSES]
-        if len(tries) != len(BONUSES) * RESTARTS:
-            raise ValueError(f"{n} has {len(tries)} searches")
+        found[n] = []
+        for x in BONUSES:
+            same = [t for t in tries if (t["name"], t["bonus"]) == (n, x)]
+            scores = [round(t["score"], 2) for t in same]
+            found[n].append(max(same, key=lambda t: t["score"]) | {"tries": scores})
+            print(n, x, sorted(scores), flush=True)
     (CONFIGS / "real_rules.json").write_text(json.dumps({"formulas": found}, indent=1) + "\n")
 
 
