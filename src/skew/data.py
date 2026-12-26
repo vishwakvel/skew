@@ -21,6 +21,7 @@ CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 FIRST_RECORDED_DAY = date(2026, 12, 24)
 REPLAY_US = 5_000_000  # history has no connection markers, so later than this counts as resent
 SILENCE_US = 10_000_000
+HOLE_US = 30_000_000
 DAY_US = 86_400_000_000
 HARMLESS = {"repeat", "replayed"}  # caused by reconnecting, no data is lost
 
@@ -180,6 +181,13 @@ def _tardis(coin: str, day: date, root: Path) -> tuple[pl.DataFrame, pl.DataFram
     return quotes, trades.with_columns(replay=pl.col("recv") - pl.col("ts") > REPLAY_US)
 
 
+def silences(quotes: pl.DataFrame, longest: int) -> list[tuple[int, int]]:
+    """Stretches of more than `longest` microseconds between quotes."""
+    ts = quotes["ts"].sort().to_numpy()
+    after = (ts[1:] - ts[:-1] > longest).nonzero()[0]
+    return [(int(ts[k]), int(ts[k + 1])) for k in after]
+
+
 def _note_gaps(lines: Iterable[str], day: date, gaps: list[tuple[int, int]]) -> Iterable[str]:
     """Pass lines through, adding every silent stretch of the UTC day to `gaps`."""
     midnight = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()) * 1_000_000
@@ -228,6 +236,8 @@ def load_day(
     quotes, dq = clean_quotes(raw_quotes)
     trades, dt = clean_trades(raw_trades)
     signal_only = coin == "BTC" and source == "tardis"
+    if signal_only:  # the history has unmarked holes. Bitcoin is never this quiet for real
+        gaps = silences(quotes, HOLE_US)
     usable = is_usable(len(raw_quotes), dq) and (
         signal_only or (len(trades) > 0 and is_usable(len(raw_trades), dt))
     )

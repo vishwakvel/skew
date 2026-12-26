@@ -82,6 +82,8 @@ def _one(w: Window, order_delay_us: int, fees: Fees) -> dict[str, np.ndarray]:
         traded = np.repeat([False, True], [b - a, len(ours)])
         order = np.lexsort((traded, time))
         time, reach, traded = time[order], reach[order], traded[order]
+        if not len(time):  # nothing happened, so nothing filled
+            continue
         n = np.searchsorted(edges, time, side="left") - 1
         news = np.maximum(np.searchsorted(lands, time, side="left") - 1, 0)
         price = _legal(mids[news][:, None] + side * GRID * w.unit, w.decimals, side)

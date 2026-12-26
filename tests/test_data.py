@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from skew.data import (
     is_usable,
     legal_price,
     load_day,
+    silences,
     sz_decimals,
 )
 from skew.record import HourlyWriter
@@ -277,3 +278,16 @@ def test_day_without_trades_is_not_usable(tmp_path):
     w.write(NOON, QUOTE.split(" ", 1)[1])
     w.close()
     assert not load_day("ADA", date(2026, 12, 24), "live", root=tmp_path).usable
+
+
+def test_silence_in_bitcoin_is_a_hole_in_the_download():
+    ts = [t * 1_000_000 for t in (0, 5, 30, 31, 100, 101)]
+    assert silences(pl.DataFrame({"ts": ts}), 30_000_000) == [(31_000_000, 100_000_000)]
+
+
+@pytest.mark.skipif(not Path("data/btc/2026_03.csv.gz").exists(), reason="needs the downloaded history")
+def test_known_hole_is_reported():
+    (hole,) = load_day("BTC", date(2026, 3, 1), "tardis").gaps
+    begin = datetime(2026, 3, 1, 7, 6, 2, tzinfo=UTC).timestamp()
+    assert hole[0] / 1e6 == pytest.approx(begin, abs=1.5)
+    assert (hole[1] - hole[0]) / 1e6 == pytest.approx(153.8, abs=1)

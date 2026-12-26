@@ -138,3 +138,14 @@ def test_agrees_with_referee():
         for name in ("fills", "profit"):
             theirs = np.array([getattr(r, name) for r in runs]).sum() / 3
             assert s[name].sum().item() == pytest.approx(theirs, rel=0.02), name
+
+
+def test_markets_where_nothing_happens():
+    """Newly listed coins can go a whole window without a quote or a trade, on one side or both."""
+    still = [(0, 99.99, 100.01)]
+    for trades in ([], [(5.5, 1, 100.09)]):
+        m = market(still, trades)
+        for table in (steady(1.0), by_inventory(1)):
+            a, b = replay(m, table, fees=FEES), ours(m, table)
+            assert (b["fills"], b["hedges"]) == pytest.approx((a.fills, a.hedges), abs=1e-3)
+            assert b["profit"] == pytest.approx(a.profit, abs=0.02)
