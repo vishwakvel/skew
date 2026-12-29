@@ -124,6 +124,16 @@ def test_population_keeps_the_most_harmful():
     assert not (p.rows[2:, None] == worst).all(-1).any() and p.met.sum() == 0
 
 
+def test_known_attackers_never_leave_the_population():
+    known = torch.arange(24.0).view(2, 12)
+    p = train.Population(torch.Generator().manual_seed(0), size=8, known=known)
+    assert len(p.rows) == 8 and torch.equal(p.rows[:2], known)
+    p.harm, p.met = torch.arange(8.0), torch.ones(8)  # the known ones did the least harm
+    worst = p.rows[7].clone()
+    p.evolve()
+    assert len(p.rows) == 8 and torch.equal(p.rows[:2], known) and torch.equal(p.rows[2], worst)
+
+
 def test_population_remembers_who_did_the_harm():
     p, m = train.Population(torch.Generator().manual_seed(0), size=4), Market(100, ("static",), seed=1)
     p.join(m, 0.5)

@@ -53,6 +53,7 @@ class Result:
     held: float = 0.0  # average size of inventory over time, in quotes
     most_held: int = 0
     end_inventory: int = 0
+    closing: float = 0.0  # what selling or buying back that inventory at once would cost: not in the profit
     log: list[Fill] = field(default_factory=list)
     after: dict[int, list[float]] = field(default_factory=dict)  # profit of each fill, seconds later
     orders: list[tuple[int, int, float]] = field(default_factory=list)
@@ -216,7 +217,8 @@ def replay(
 
     out.held = held_time / (last - first)
     out.end_inventory = held
-    end = mids[book]
+    end, touch = mids[book], q.bid[book] if held > 0 else q.ask[book]
+    out.closing = abs(held) * (abs(touch - end) + fees.taker * touch / 1e4) * scale
     out.profit = (cash + held * end) * scale - out.taker_fees - out.funding
     for s in MARKS:
         out.after[s] = [

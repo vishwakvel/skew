@@ -133,4 +133,17 @@ def test_bands_split_windows_by_spread_and_keep_the_day_rules():
     assert rr._rows_for("prediction", b, labels, 0).tolist() == []  # an early day: the regression saw it
     assert rr._rows_for("prediction", b, labels, None).tolist() == [1, 2, 3]
     names = [j["name"] for j in rr.band_jobs()]
-    assert len(set(names)) == len(names) == 2 * 6 * 2 * 6
+    assert len(set(names)) == len(names) == 5 * 6 * 2 * 6  # every formula at the usual delay
+
+
+def test_each_window_is_played_with_the_settings_of_its_own_range():
+    b = batch(3)
+    b.spread_bps = torch.tensor([0.5, 2.0, 50.0])
+    near, far = rr.SPECS["fixed"].start.clone(), rr.SPECS["fixed"].start.clone()
+    far[0] += 1
+    row = {"bonus": 1.6, "bands": [near.tolist(), far.tolist(), None, None, None, None]}
+    got = rr.banded_table("fixed", row, b)
+    plain = lambda p, k: rr.table_of(rr.SPECS["fixed"].build(p), fast.part(b, slice(k, k + 1)))[0]
+    assert torch.equal(got[0], plain(near, 0)) and torch.equal(got[1], plain(far, 1))
+    s = fast.summary(got, b)
+    assert s["fills"][2] < 1e-9 and s["hedges"][2] < 1e-9  # no setting: better not to quote

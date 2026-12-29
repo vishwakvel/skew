@@ -6,13 +6,15 @@ are fixed, and locked together with the code, before the days are opened.
     python -m skew.rehearsal judge DAY...    apply the rules
 
 Cost is everything a maker pays, in basis points a fill: price moves against it, hedges, taker fees,
-funding and requests beyond the free ones. Maker fees are left out: they are the same for everyone.
+funding, requests beyond the free ones, and closing what it still holds when a window ends. Maker fees
+are left out of the headline because they are the same for everyone. The lead with them, and the lead
+without the closing cost, are reported beside it.
 """
 
 import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -28,8 +30,10 @@ from skew.replay import outcomes
 from skew.windows import SEC, SECONDS, _live_day, at, midnight, windows
 
 LOCK, RESULT = Path("exams/real_rehearsal.json"), Path("exams/real_rehearsal_result.json")
+OPENED = Path("exams/real_rehearsal_opened.json")  # when the days were first opened, and their data
 OUT = Path("data/rehearsal")
 LAST_OPEN = date(2026, 12, 28)  # later days are shut until the rules are locked
+FIRST, DAYS, MOST_MISSING = date(2026, 12, 29), 2, 0.01
 FILES = (
     "src/skew/*.py",
     "src/skew/*.c",
@@ -42,13 +46,14 @@ VOLUMES = tuple(np.linspace(28, 52, 13).tolist())  # fills a window
 FILL_RULES = ("strict", "middle", "generous")
 USUAL = 3  # the bonus shown against real makers: its volume is near the middle of VOLUMES
 ENOUGH = 200  # fills a wallet needs to be ranked
-KEPT = ("fills", "profit", "hedges", "requests", "dollars", "after", "maker_fees")
+KEPT = ("fills", "profit", "hedges", "requests", "dollars", "after", "maker_fees", "closing")
 RULES = {
-    "days": ["2026-12-29", "2026-12-30"],
-    "a day with over 1% missing": "is replaced by the next one",
-    "makers": "5 formulas and 5 seeds of the final bot, each at 6 bonuses",
+    "days": f"the first {DAYS} from {FIRST} with at most {MOST_MISSING:.0%} of Bitcoin's recording missing",
+    "makers": "5 formulas and 5 seeds of the final bot, each at the same 6 bonuses",
+    "formulas": "tuned apart for each of 6 ranges of spreads, on fit days only",
     "volumes": list(VOLUMES),
     "headline": "average cost per fill over these volumes, against the cheapest formula at each",
+    "cost": "includes closing the last inventory, and leaves out the maker fee. Also shown the other ways",
     "go": "every seed cheaper, and the 95% interval by coin above 0",
     "fills": "strict",
     "shown but not judged": "other fill rules, other delays, real makers",
@@ -68,8 +73,36 @@ def lock(root: Path = Path(".")) -> None:
         f.write(text + "\n")
 
 
-def check_open(days: list[date], root: Path = Path(".")) -> None:
-    """Later days need the lock, and nothing may have changed since."""
+def chosen_days(root: Path = Path(".")) -> list[date]:
+    """The days the rules pick. A day with too much missing is replaced by the next one."""
+    good, day = [], FIRST
+    while len(good) < DAYS:
+        x = _live_day("BTC", day, root)
+        if x.usable and sum(b - a for a, b in x.gaps) <= MOST_MISSING * DAY_US:
+            good.append(day)
+        day += timedelta(days=1)
+    return good
+
+
+def _data(days: list[date], root: Path) -> dict[str, str]:
+    return _hashes(root, [f"data/live/{d}/*" for d in days])
+
+
+def open_days(days: list[date], root: Path = Path(".")) -> None:
+    """Check, and put the first opening on record before anything is played."""
+    check_open(days, root)
+    if max(days) <= LAST_OPEN:
+        return
+    if (root / OPENED).exists():
+        return check_open(days, root, opened=True)
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    with open(root / OPENED, "x") as f:
+        json.dump({"days": [str(d) for d in days], "at": now, "data": _data(days, root)}, f, indent=1)
+
+
+def check_open(days: list[date], root: Path = Path("."), opened: bool = False) -> None:
+    """Later days need the lock, nothing may have changed since, and only the days the rules pick will
+    do. With `opened`, their data must also be what it was when they were first opened."""
     if max(days) <= LAST_OPEN:
         return
     if not (root / LOCK).exists():
@@ -78,6 +111,14 @@ def check_open(days: list[date], root: Path = Path(".")) -> None:
     changed = [f for f in now | locked["files"] if now.get(f) != locked["files"].get(f)]
     if changed or locked["rules"] != RULES or locked["versions"] != VERSIONS:
         raise PermissionError(f"changed since the lock: {changed or 'rules or versions'}")
+    if days != (chosen := chosen_days(root)):
+        raise PermissionError(f"the rules pick {', '.join(map(str, chosen))}")
+    if opened:
+        if not (root / OPENED).exists():
+            raise PermissionError("these days were never opened")
+        then = json.loads((root / OPENED).read_text())
+        if then["days"] != [str(d) for d in days] or then["data"] != _data(days, root):
+            raise PermissionError("the data changed since these days were opened")
 
 
 # --- playing ---
@@ -120,18 +161,18 @@ def _play(job: tuple[str, date, tuple[str, ...], int]) -> dict | None:
     if not found:
         return None
     b, played = outcomes(found, order), {}
-    formulas = json.loads(rr.RULES.read_text())["formulas"]
-    for name in [*rr.SPECS, *bots()]:
+    formulas = json.loads(rr.BANDS.read_text())["formulas"]
+    for name in [*formulas, *bots()]:
         rows = {rule: [] for rule in fill_rules}
-        for k, bonus in enumerate(rr.BONUSES):
+        for k, bonus in enumerate(rr.BAND_BONUSES):
             if isinstance(name, Path):
                 table = tables(load(name), real_inputs(b, torch.full((len(found),), bonus)))
             else:
                 tuned = formulas[name][k]
                 if tuned["bonus"] != bonus:
                     raise ValueError(f"{name} is not tuned for {bonus}")
-                table = rr.table_of(rr.SPECS[name].build(torch.tensor(tuned["settings"])), b)
-            table = table.expand(len(found), -1, -1, -1).double().numpy()
+                table = rr.banded_table(name, tuned, b)
+            table = table.double().numpy()
             for rule in fill_rules:
                 got = [replay(w, t, fills=rule, order_delay_us=order) for w, t in zip(found, table)]
                 rows[rule].append(
@@ -151,7 +192,7 @@ def _play(job: tuple[str, date, tuple[str, ...], int]) -> dict | None:
 
 
 def play(days: list[date], step: int = 1, workers: int = 8) -> None:
-    check_open(days)
+    open_days(days)
     if not bots():
         raise FileNotFoundError("no final bots")
     folder = OUT / "_".join(map(str, days))
@@ -204,6 +245,7 @@ class Scores:
             for m in names
         }
         self.even = np.ones(self.shape)
+        self.formulas = [n for n in rr.SPECS if n in self.sums]
 
     def total(self, maker: str, what: str, weight=None) -> np.ndarray:
         """One number for each bonus."""
@@ -216,25 +258,29 @@ class Scores:
         by_fills = t["dollars"] * t["fills"] / np.maximum(t["fills"] + t["hedges"], 1e-9)
         return owed / np.maximum(by_fills, 1e-9) * 1e4
 
-    def cost(self, maker: str, weight=None) -> np.ndarray:
+    def cost(self, maker: str, weight=None, closing: bool = True, maker_fee: bool = False) -> np.ndarray:
         """Cost a fill at each of VOLUMES, on straight lines between bonuses. NaN where it never trades so much."""
         n = (self.windows * (self.even if weight is None else weight)).sum()
         fills = self.total(maker, "fills", weight) / n
         paid = self.charge(maker, weight) * fills - self.total(maker, "profit", weight) / n
+        for what, wanted in (("closing", closing), ("maker_fees", maker_fee)):
+            if wanted:
+                paid = paid + self.total(maker, what, weight) / n
         order, x = np.argsort(fills), np.array(VOLUMES)
         return np.where(x > fills.max(), np.nan, np.interp(x, fills[order], paid[order]) / x)
 
     def score_by_coin(self, maker: str) -> np.ndarray:
-        """Profit plus the bonus for each fill, averaged over bonuses. Safer than a ratio for one coin."""
+        """Profit, less closing, plus the bonus for each fill, averaged over bonuses. Safer than a ratio
+        for one coin."""
         t = self.sums[maker]
-        gained = t["profit"] + np.array(rr.BONUSES)[:, None, None] * t["fills"]
+        gained = t["profit"] - t["closing"] + np.array(rr.BAND_BONUSES)[:, None, None] * t["fills"]
         return gained.mean(0).sum(1) / self.windows.sum(1)
 
-    def lead(self, makers: list[str], weight=None) -> float:
+    def lead(self, makers: list[str], weight=None, **how) -> float:
         """How much cheaper than the best formula, over the volumes both reach."""
-        rules = np.stack([self.cost(n, weight) for n in rr.SPECS])
+        rules = np.stack([self.cost(n, weight, **how) for n in self.formulas])
         best = np.where(np.isnan(rules).all(0), np.nan, np.nanmin(np.nan_to_num(rules, nan=np.inf), 0))
-        ours = np.mean([self.cost(m, weight) for m in makers], 0)
+        ours = np.mean([self.cost(m, weight, **how) for m in makers], 0)
         both = ~np.isnan(ours) & ~np.isnan(best)
         return float(1 - ours[both].mean() / best[both].mean()) if both.any() else float("nan")
 
@@ -259,6 +305,8 @@ def verdict(s: Scores, makers: list[str], draws: int = 2000) -> dict:
     return {
         "lead": s.lead(makers),
         "lead_by_seed": seeds,
+        "lead_without_closing": s.lead(makers, closing=False),
+        "lead_with_maker_fee": s.lead(makers, maker_fee=True),
         "interval_by_coin": by_coin,
         "interval_by_coin_and_day": _interval(s, makers, draws, "days"),
         "interval_by_coin_and_hour": _interval(s, makers, draws, "hours"),
@@ -293,11 +341,11 @@ def _against_real_makers(folder: Path, makers: list[str]) -> dict:
 
 
 def judge(days: list[date]) -> dict:
-    check_open(days)
+    check_open(days, opened=True)
     folder, makers = OUT / "_".join(map(str, days)), [p.stem for p in bots()]
     s = Scores(np.load(folder / "recorded_strict.npz"))
     ours = np.mean([s.score_by_coin(m) for m in makers], 0)
-    best = max((s.score_by_coin(n) for n in rr.SPECS), key=np.mean)
+    best = max((s.score_by_coin(n) for n in s.formulas), key=np.mean)
     out = {"days": list(map(str, days)), "windows": int(s.windows.sum()), "main": verdict(s, makers)}
     out["cost"] = {m: [round(x, 4) for x in s.cost(m).tolist()] for m in s.sums}
     out["fills"] = {m: (s.total(m, "fills") / s.windows.sum()).round(2).tolist() for m in s.sums}

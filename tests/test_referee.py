@@ -66,6 +66,16 @@ def test_hedge_and_fees():
     assert r.taker_fees == pytest.approx(4.5 * 100.01 / 100)
 
 
+def test_closing_what_is_left_costs_half_the_spread_and_the_taker_fee():
+    trades = [(10.5, -1, 99.97), (20.5, -1, 99.97)]
+    r = replay(market([(0, 99.99, 100.01)], trades), steady(1.0), fees=Fees(taker=4.5))
+    assert r.end_inventory == 2  # two quotes to sell at 99.99, a cent below the middle
+    assert r.closing == pytest.approx(2 * (1.0 + 4.5 * 0.9999), abs=1e-6)
+    sold = replay(market([(0, 99.99, 100.01)], [(10.5, 1, 100.03)]), steady(1.0), fees=Fees(taker=4.5))
+    assert sold.closing == pytest.approx(1.0 + 4.5 * 1.0001, abs=1e-6)
+    assert replay(market([(0, 99.99, 100.01)]), steady(1.0)).closing == 0
+
+
 def test_fill_is_unknown_until_it_arrives():
     # Sold at 10.9 s. We hear at 11.2, after the decision at 11, so no ask rests from 11.2 to 12.2
     early = [(10.5, 1, 100.03), (11.5, 1, 100.03)]

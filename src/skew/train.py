@@ -64,6 +64,7 @@ class Plan:
     attack_share: float = 0.0  # share of games that include an attacker
     hard: float = HARD
     networks: tuple[str, ...] = ()  # saved attackers that get half of the attackers' games
+    known: str | None = None  # a file of settings for rule attackers that never leave the population
     begin: str | None = None  # carry on from this saved agent
     sim: bool = True  # practise in the simulator
     real: bool = False  # practise on recorded markets, in turns with the simulator
@@ -106,12 +107,15 @@ class Crowd:
 
 class Population:
     """Attackers that evolve during training. Each is a row of settings for the tuned rule.
-    Saved networks may join them. Those stay as they are."""
+    `known` rows and saved networks may join them. Those stay as they are."""
 
-    def __init__(self, gen: torch.Generator, size: int = 48, networks: list[Agent] = ()):
+    def __init__(self, gen: torch.Generator, size: int = 48, networks: list[Agent] = (), known=None):
         self.gen, self.size, self.networks = gen, size, networks
         self.start, self.width = SPECS["rule"].start, ATTACK_WIDTH
-        self.rows = self._fresh(size)
+        self.known = torch.zeros(0, len(self.start)) if known is None else known
+        if len(self.known) > size // 2:
+            raise ValueError("known attackers would crowd out the evolving ones")
+        self.rows = torch.cat([self.known, self._fresh(size - len(self.known))])
         self._forget()
 
     def _fresh(self, n: int) -> Tensor:
@@ -141,7 +145,7 @@ class Population:
         top = self.rows[harm.topk(q).indices]
         parents = top[torch.randint(q, (2 * q,), generator=self.gen)]
         changed = parents + 0.3 * self.width * torch.randn(parents.shape, generator=self.gen)
-        self.rows = torch.cat([top, changed, self._fresh(self.size - 3 * q)])
+        self.rows = torch.cat([self.known, top, changed, self._fresh(self.size - 3 * q)])[: self.size]
         self._forget()
 
 
@@ -239,7 +243,8 @@ class Arena:
     def __init__(self, plan: Plan, agent: Agent, gen: torch.Generator):
         self.plan, self.gen, self.rule = plan, gen, rival_rule()
         networks = [load(Path(p)).requires_grad_(False) for p in plan.networks]
-        self.attackers = Population(gen, networks=networks) if plan.attack_share else None
+        known = torch.tensor(json.loads(Path(plan.known).read_text())) if plan.known else None
+        self.attackers = Population(gen, networks=networks, known=known) if plan.attack_share else None
         self.critic = new_critic(plan.seed)
         with torch.random.fork_rng():
             torch.manual_seed(plan.seed)

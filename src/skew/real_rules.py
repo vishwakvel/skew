@@ -9,6 +9,7 @@ its cost at every volume.
     python -m skew.real_rules jobs F   list every search as a command, for cloud/run.py
     python -m skew.real_rules gather D keep the best searches
     python -m skew.real_rules bands F  list the searches for each range of spreads
+    python -m skew.real_rules pick D   keep the best setting for each range
 
 Set SKEW_DELAY to 0, 100, 500 or 1000 (milliseconds in all) to do the same for another delay.
 """
@@ -50,6 +51,7 @@ if SETTING not in DELAYS:
 _END = "" if SETTING == "recorded" else f"_{SETTING}"
 FIT, FIT_DELAYS = Path(f"data/windows/fit{_END}.pt"), Path("data/windows/fit_delays.pt")
 RULES, PREDICTION = CONFIGS / f"real_rules{_END}.json", CONFIGS / f"real_prediction{_END}.json"
+BANDS = CONFIGS / f"real_bands{_END}.json"
 WINDOWS_A_DAY, RESTARTS = (24, 4) if SETTING == "recorded" else (8, 2)
 AHEAD = 10  # seconds the prediction looks forward
 
@@ -213,7 +215,8 @@ SPECS = {n: baselines.SPECS[n] for n in ("fixed", "as", "glft")} | {
 
 
 # The bonus and the taker fee are in basis points but settings are in spreads, so one setting cannot
-# suit every coin. The strongest formulas are also tuned for each sixth of the fit windows by spread.
+# suit every coin. So each formula is also tuned for each sixth of the fit windows by spread. These
+# are the versions the agent is compared with. For other delays, only the two strongest are.
 EDGES = (1.23, 2.21, 3.19, 4.5, 7.15)  # basis points
 BAND_BONUSES = (0.8, 1.6, 2.0, 2.4, 3.2, 4.0)
 
@@ -221,6 +224,19 @@ BAND_BONUSES = (0.8, 1.6, 2.0, 2.4, 3.2, 4.0)
 def band_of(b: Batch) -> Tensor:
     """Which range each window's spread is in. The spread is measured before its first decision."""
     return torch.bucketize(b.spread_bps.contiguous(), torch.tensor(EDGES))
+
+
+def banded_table(name: str, row: dict, b: Batch) -> Tensor:
+    """Every window played with the settings of its own range. None: that range is not worth quoting."""
+    out = torch.zeros(*b.move.shape, 2 * CAP + 1, 5)
+    out[..., 2], out[..., 3:] = -50.0, 50.0
+    bands = band_of(b)
+    for band in bands.unique().tolist():
+        if row["bands"][band] is not None:
+            rows = (bands == band).nonzero()[:, 0]
+            maker = SPECS[name].build(torch.tensor(row["bands"][band]))
+            out[rows] = table_of(maker, part(b, rows))
+    return out
 
 
 # --- building the windows, and tuning ---
@@ -332,7 +348,7 @@ def band_jobs() -> list[dict]:
             "env": {"SKEW_DELAY": SETTING},
             "data": [FIT.name],
         }
-        for n in ("rule", "prediction")
+        for n in (SPECS if SETTING == "recorded" else ("rule", "prediction"))
         for bonus in BAND_BONUSES
         for k in range(2)
         for band in range(len(EDGES) + 1)
@@ -368,6 +384,48 @@ def gather(folder: Path) -> None:
     RULES.write_text(json.dumps({"formulas": found}, indent=1) + "\n")
 
 
+@torch.no_grad()
+def _pick_one(job: tuple[str, float, int, list[list[float]]]) -> tuple[list[float] | None, float]:
+    """The best of some settings for one range, on fit windows. None if even that one loses."""
+    torch.set_num_threads(1)
+    name, bonus, band, tries = job
+    data, labels = fetch(FIT)
+    rows = _rows_for(name, data, labels, band)
+    pick = rows[torch.randperm(len(rows), generator=torch.Generator().manual_seed(-1))[:3000]]
+    some = part(data, pick.sort().values)
+    scores = [score(SPECS[name].build(torch.tensor(t)), some, bonus) for t in tries]
+    best = max(range(len(tries)), key=scores.__getitem__)
+    return (tries[best] if scores[best] > 0 else None), round(scores[best], 3)
+
+
+def pick(folder: Path) -> None:
+    """Choose between both searches for a range and the settings already found without ranges."""
+    names = list(dict.fromkeys(j["args"][2] for j in band_jobs()))
+    searched = {j["name"]: json.loads((folder / f"{j['name']}.json").read_text()) for j in band_jobs()}
+    usual = json.loads((CONFIGS / "real_rules.json").read_text())["formulas"]
+    work = [
+        (
+            n,
+            x,
+            q,
+            [searched[f"{n}_{x}_{k}_{q}"]["settings"] for k in (0, 1)] + [t["settings"] for t in usual[n]],
+        )
+        for n in names
+        for x in BAND_BONUSES
+        for q in range(len(EDGES) + 1)
+    ]
+    with ProcessPoolExecutor(6) as pool:
+        got = dict(zip([w[:3] for w in work], pool.map(_pick_one, work)))
+    found = {
+        n: [
+            {"bonus": x} | dict(zip(("bands", "scores"), zip(*(got[n, x, q] for q in range(len(EDGES) + 1)))))
+            for x in BAND_BONUSES
+        ]
+        for n in names
+    }
+    BANDS.write_text(json.dumps({"edges": EDGES, "formulas": found}, indent=1) + "\n")
+
+
 if __name__ == "__main__":
     match sys.argv[1:]:
         case ["build"]:
@@ -386,5 +444,7 @@ if __name__ == "__main__":
             (Path(folder) / f"{name}_{bonus}_{seed}_{band}.json").write_text(json.dumps(t))
         case ["gather", folder]:
             gather(Path(folder))
+        case ["pick", folder]:
+            pick(Path(folder))
         case _:
             sys.exit(__doc__)

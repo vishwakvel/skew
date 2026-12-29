@@ -2,13 +2,14 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from skew import rehearsal as h
 from skew import real_rules as rr
+from skew import rehearsal as h
 from skew.referee import request_cost
 
 
@@ -31,8 +32,9 @@ def test_each_delay_has_its_own_formulas_and_data():
     assert "unknown delay" in setting("77")[1]
 
 
-def scores(costs, fills=(10.0, 30.0, 40.0, 50.0, 60.0, 70.0), coins=6, days=2, requests=0.0):
-    """Made-up results. `costs` gives each maker's cost per fill, the same everywhere."""
+def scores(costs, fills=(10.0, 30.0, 40.0, 50.0, 60.0, 70.0), coins=6, days=2, requests=0.0, left=None):
+    """Made-up results. `costs` gives each maker's cost per fill, the same everywhere, and `left` what
+    closing its last inventory costs, spread over its fills."""
     n = coins * days * 48
     out = {
         "coin": np.repeat([f"C{k}" for k in range(coins)], n // coins),
@@ -44,6 +46,8 @@ def scores(costs, fills=(10.0, 30.0, 40.0, 50.0, 60.0, 70.0), coins=6, days=2, r
         out[f"{name}|fills"], out[f"{name}|profit"] = f, -cost * f
         out[f"{name}|requests"], out[f"{name}|dollars"] = np.full_like(f, requests), 100 * f
         out[f"{name}|hedges"] = np.zeros_like(f)
+        out[f"{name}|closing"] = (left or {}).get(name, 0.0) * f
+        out[f"{name}|maker_fees"] = 1.5 * f
     return out
 
 
@@ -58,12 +62,21 @@ def test_lead_is_against_the_cheapest_formula_at_equal_volume():
     assert v["interval_by_coin"] == pytest.approx([0.2, 0.2])
 
 
+def test_closing_the_last_inventory_is_charged_and_can_flip_the_result():
+    s = h.Scores(scores(FORMULAS | {"bot_1": 1.9}, left={"bot_1": 0.2}))
+    assert s.lead(["bot_1"]) == pytest.approx(1 - 2.1 / 2.0)
+    v = h.verdict(s, ["bot_1"], draws=20)
+    assert v["lead"] == pytest.approx(-0.05) and not v["go"]
+    assert v["lead_without_closing"] == pytest.approx(0.05)
+    assert v["lead_with_maker_fee"] == pytest.approx(1 - 3.6 / 3.5)
+
+
 def test_score_by_coin_counts_the_bonus():
     made = scores({"rule": 2.0})
     made["rule|profit"][:, made["coin"] == "C1"] = 0
     got = h.Scores(made).score_by_coin("rule")
     fills = np.array([10.0, 30.0, 40.0, 50.0, 60.0, 70.0])
-    assert got[1] == pytest.approx((np.array(rr.BONUSES) * fills).mean())
+    assert got[1] == pytest.approx((np.array(rr.BAND_BONUSES) * fills).mean())
     assert got[0] == pytest.approx(got[1] - (2 * fills).mean())
 
 
@@ -116,17 +129,68 @@ def test_a_trade_on_a_boundary_belongs_to_the_window_that_is_ending():
     assert h.in_windows(ts, begins).tolist() == [False, True, True, True, False, False]
 
 
-def test_the_last_days_stay_shut_until_the_rules_are_locked(tmp_path):
+def recorded(monkeypatch, root, missing):
+    """Pretend recordings, with the given share of each day missing, from 29 December on."""
+    lost = {h.FIRST + timedelta(days=k): x for k, x in enumerate(missing)}
+
+    def day_of(coin, day, _):
+        if day not in lost:
+            raise ValueError(f"{day} is not over yet")
+        return SimpleNamespace(usable=True, gaps=[(0, int(lost[day] * h.DAY_US))])
+
+    monkeypatch.setattr(h, "_live_day", day_of)
+    for day in lost:
+        (root / "data/live" / str(day)).mkdir(parents=True)
+        (root / "data/live" / str(day) / "00.jsonl.gz").write_text("x")
+    return list(lost)
+
+
+def test_only_the_days_the_rules_pick_can_be_opened(monkeypatch, tmp_path):
+    days = recorded(monkeypatch, tmp_path, [0.001, 0.02, 0.009, 0.0])
+    h.lock(tmp_path)
+    h.check_open([days[0], days[2]], tmp_path)  # the second lost 2%, so the third replaces it
+    for wrong in ([days[0]], days[:2], days[2:], [days[2], days[0]], [date(2026, 12, 28), days[0]]):
+        with pytest.raises(PermissionError, match="the rules pick"):
+            h.check_open(wrong, tmp_path)
+
+
+def test_a_test_waits_until_its_days_are_over(monkeypatch, tmp_path):
+    days = recorded(monkeypatch, tmp_path, [0.0])
+    h.lock(tmp_path)
+    with pytest.raises(ValueError, match="not over"):
+        h.check_open([days[0], days[0] + timedelta(days=1)], tmp_path)
+
+
+def test_the_first_opening_is_on_record_and_the_data_cannot_change_after(monkeypatch, tmp_path):
+    days = recorded(monkeypatch, tmp_path, [0.0, 0.0])
+    h.lock(tmp_path)
+    with pytest.raises(PermissionError, match="never opened"):
+        h.check_open(days, tmp_path, opened=True)  # nothing to judge yet
+    h.open_days(days, tmp_path)
+    first = (tmp_path / h.OPENED).read_text()
+    h.open_days(days, tmp_path)  # another delay on the same data is the same test
+    assert (tmp_path / h.OPENED).read_text() == first and set(json.loads(first)["data"]) == {
+        f"data/live/{d}/00.jsonl.gz" for d in days
+    }
+    (tmp_path / "data/live" / str(days[1]) / "00.jsonl.gz").write_text("y")
+    with pytest.raises(PermissionError, match="data changed"):
+        h.open_days(days, tmp_path)
+    with pytest.raises(PermissionError, match="data changed"):
+        h.check_open(days, tmp_path, opened=True)
+
+
+def test_the_last_days_stay_shut_until_the_rules_are_locked(monkeypatch, tmp_path):
+    days = recorded(monkeypatch, tmp_path, [0.0, 0.0])
     with pytest.raises(PermissionError, match="locked"):
         h.check_open([date(2026, 12, 29)], tmp_path)
     h.check_open([date(2026, 12, 28)], tmp_path)
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs/real_rules.json").write_text("{}")
     h.lock(tmp_path)
-    h.check_open([date(2026, 12, 29)], tmp_path)
+    h.check_open(days, tmp_path)
     with pytest.raises(FileExistsError):
         h.lock(tmp_path)
     (tmp_path / "configs/real_rules.json").write_text('{"changed": 1}')
     with pytest.raises(PermissionError, match="changed"):
-        h.check_open([date(2026, 12, 29)], tmp_path)
+        h.check_open(days, tmp_path)
     assert json.loads((tmp_path / h.LOCK).read_text())["rules"]["volumes"] == list(h.VOLUMES)
