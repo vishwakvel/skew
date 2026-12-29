@@ -138,9 +138,9 @@ def part(b: Batch, which, seconds: slice = slice(None)) -> Batch:
 
 def _collect(job: tuple) -> Batch | None:
     torch.set_num_threads(1)
-    coin, day, source, seed, count, random_delay, order_delay = job
+    coin, day, source, seed, count, random_delay, info_delay, order_delay = job
     if not random_delay:
-        found = windows(coin, day, source, seed, count)
+        found = windows(coin, day, source, seed, count, info_delay)
     else:  # four different delays a coin-day
         rng, each = np.random.default_rng([seed, day.toordinal(), *coin.encode()]), count // 4
         delays = rng.integers(0, MAX_INFO_DELAY_US + 1, 4).tolist()
@@ -154,12 +154,15 @@ def collect(
     seed: int,
     count: int | None,
     random_delay: bool = False,
+    info_delay_us: int | None = None,
     order_delay_us: int = ORDER_DELAY_US,
     workers: int = 6,
 ) -> tuple[Batch, list[tuple[str, str]]]:
     """Every window of the given days and coins, and the (coin, day) each came from."""
     jobs = [
-        (c, d, source, seed, count, random_delay, order_delay_us) for d, coins in days.items() for c in coins
+        (c, d, source, seed, count, random_delay, info_delay_us, order_delay_us)
+        for d, coins in days.items()
+        for c in coins
     ]
     with ProcessPoolExecutor(workers) as pool:
         parts = [(j, b) for j, b in zip(jobs, pool.map(_collect, jobs, chunksize=4)) if b is not None]

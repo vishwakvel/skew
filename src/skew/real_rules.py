@@ -8,9 +8,12 @@ its cost at every volume.
     python -m skew.real_rules predict  fit the prediction
     python -m skew.real_rules jobs F   list every search as a command, for cloud/run.py
     python -m skew.real_rules gather D keep the best searches
+
+Set SKEW_DELAY to 0, 100, 500 or 1000 (milliseconds in all) to do the same for another delay.
 """
 
 import json
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -27,12 +30,26 @@ from skew.baselines import Maker, Spec, _columns, _off_past, gated_rule, tune
 from skew.data import CONFIGS, _config
 from skew.replay import Batch, collect, fetch, join, part, store, value
 from skew.views import CAP, Quote, View
-from skew.windows import NAMES, VIEW, history_days
+from skew.windows import NAMES, ORDER_DELAY_US, VIEW, history_days
 
 BONUSES = (0.0, 0.8, 1.6, 2.4, 3.2, 4.0)  # basis points a fill
 RISK = 0.0005  # charge per second for inventory squared, in spreads: the same for every maker
 RECORDED = date(2026, 12, 25)  # the one recorded day used for fitting
-FIT, FIT_DELAYS = Path("data/windows/fit.pt"), Path("data/windows/fit_delays.pt")
+# How late news reaches us (None: as recorded, about 350 ms), and how long an order takes to land.
+DELAYS = {
+    "recorded": (None, ORDER_DELAY_US),
+    "0": (0, 0),
+    "100": (50_000, 50_000),
+    "500": (300_000, 200_000),
+    "1000": (800_000, 200_000),
+}
+SETTING = os.environ.get("SKEW_DELAY", "recorded")
+if SETTING not in DELAYS:
+    raise ValueError(f"unknown delay {SETTING!r}")
+_END = "" if SETTING == "recorded" else f"_{SETTING}"
+FIT, FIT_DELAYS = Path(f"data/windows/fit{_END}.pt"), Path("data/windows/fit_delays.pt")
+RULES, PREDICTION = CONFIGS / f"real_rules{_END}.json", CONFIGS / f"real_prediction{_END}.json"
+WINDOWS_A_DAY, RESTARTS = (24, 4) if SETTING == "recorded" else (8, 2)
 AHEAD = 10  # seconds the prediction looks forward
 
 
@@ -154,10 +171,9 @@ def explained(model: Prediction, b: Batch) -> float:
 
 @cache
 def _saved_prediction() -> Prediction | None:
-    path = CONFIGS / "real_prediction.json"
-    if not path.exists():
+    if not PREDICTION.exists():
         return None
-    return Prediction(**{k: torch.tensor(v) for k, v in json.loads(path.read_text())["model"].items()})
+    return Prediction(**{k: torch.tensor(v) for k, v in json.loads(PREDICTION.read_text())["model"].items()})
 
 
 def prediction_rule(p: Tensor) -> Maker:
@@ -204,10 +220,12 @@ def build() -> None:
     quotes = Path("data/tardis/hyperliquid/quotes")
     there = lambda d: [c for c in train if (quotes / f"{d:%Y/%m/%d}/{c}.csv.gz").exists()]
     history = {d: there(d) for d in history_days()}
-    for path, seed, count, moving in ((FIT, 1, 24, False), (FIT_DELAYS, 2, 12, True)):
+    sets = [(FIT, 1, WINDOWS_A_DAY, False), (FIT_DELAYS, 2, 12, True)]
+    delays = dict(zip(("info_delay_us", "order_delay_us"), DELAYS[SETTING]))
+    for path, seed, count, moving in sets if SETTING == "recorded" else sets[:1]:
         parts = [
-            collect(history, "tardis", seed, count, moving),
-            collect({RECORDED: recorded}, "live", seed, 4 * count, moving),
+            collect(history, "tardis", seed, count, moving, **delays),
+            collect({RECORDED: recorded}, "live", seed, 4 * count, moving, **delays),
         ]
         labels = [x for _, some in parts for x in some]
         store(path, join([b for b, _ in parts]), labels)
@@ -260,10 +278,6 @@ def _tune_one(job: tuple[str, float, int]) -> dict:
     return out
 
 
-RESTARTS = 4
-PREDICTION = CONFIGS / "real_prediction.json"
-
-
 def predict() -> None:
     """Fit the prediction on the earlier days and report how well it does on the later ones."""
     data, labels = fetch(FIT)
@@ -281,7 +295,12 @@ def predict() -> None:
 def jobs() -> list[dict]:
     """One command for every search, to run anywhere."""
     return [
-        {"name": f"{n}_{bonus}_{k}", "args": ["skew.real_rules", "one", n, str(bonus), str(k), "{out}"]}
+        {
+            "name": f"{n}_{bonus}_{k}",
+            "args": ["skew.real_rules", "one", n, str(bonus), str(k), "{out}"],
+            "env": {"SKEW_DELAY": SETTING},
+            "data": [FIT.name],
+        }
         for n in SPECS
         for bonus in BONUSES
         for k in range(RESTARTS)
@@ -315,7 +334,7 @@ def gather(folder: Path) -> None:
             scores = [round(t["score"], 2) for t in same]
             found[n].append(max(same, key=lambda t: t["score"]) | {"tries": scores})
             print(n, x, sorted(scores), flush=True)
-    (CONFIGS / "real_rules.json").write_text(json.dumps({"formulas": found}, indent=1) + "\n")
+    RULES.write_text(json.dumps({"formulas": found}, indent=1) + "\n")
 
 
 if __name__ == "__main__":

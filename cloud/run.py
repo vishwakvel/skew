@@ -3,7 +3,8 @@
     modal run cloud/run.py --jobs jobs.json --out data/cloud/name --minutes 20
 
 `jobs.json` is a list of {"name": ..., "args": [...]}. Each runs `python -m args`, with "{out}"
-replaced by a folder whose files are sent back. Finished jobs are skipped when run again.
+replaced by a folder whose files are sent back. Finished jobs are skipped when run again. A job may
+also have "env", settings for its process, and "data", the only files of the volume it needs.
 """
 
 import json
@@ -42,18 +43,26 @@ volume = modal.Volume.from_name("skew-windows", create_if_missing=True)
     retries=0,
 )
 def work(job: dict, minutes: float) -> dict:
+    import os
     import shutil
     import tempfile
     import time
 
     here = Path(HOME, "data/windows")
-    if not here.exists():  # a local copy, because training reads it at random
-        shutil.copytree(DATA, here)
+    here.mkdir(parents=True, exist_ok=True)
+    for name in job.get("data", ["fit.pt", "fit_delays.pt"]):
+        if not (here / name).exists():  # a local copy, because training reads it at random
+            shutil.copy(Path(DATA, name), here / name)
     out, began = Path(tempfile.mkdtemp()), time.monotonic()
     args = [a.replace("{out}", str(out)) for a in job["args"]]
     try:
         done = subprocess.run(
-            ["python", "-m", *args], cwd=HOME, capture_output=True, text=True, timeout=60 * minutes
+            ["python", "-m", *args],
+            cwd=HOME,
+            env=os.environ | job.get("env", {}),
+            capture_output=True,
+            text=True,
+            timeout=60 * minutes,
         )
         code, text = done.returncode, done.stdout + done.stderr[-4000:]
     except subprocess.TimeoutExpired as late:
