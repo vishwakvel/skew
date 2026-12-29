@@ -8,6 +8,7 @@ its cost at every volume.
     python -m skew.real_rules predict  fit the prediction
     python -m skew.real_rules jobs F   list every search as a command, for cloud/run.py
     python -m skew.real_rules gather D keep the best searches
+    python -m skew.real_rules bands F  list the searches for each range of spreads
 
 Set SKEW_DELAY to 0, 100, 500 or 1000 (milliseconds in all) to do the same for another delay.
 """
@@ -211,6 +212,17 @@ SPECS = {n: baselines.SPECS[n] for n in ("fixed", "as", "glft")} | {
 }
 
 
+# The bonus and the taker fee are in basis points but settings are in spreads, so one setting cannot
+# suit every coin. The strongest formulas are also tuned for each sixth of the fit windows by spread.
+EDGES = (1.23, 2.21, 3.19, 4.5, 7.15)  # basis points
+BAND_BONUSES = (0.8, 1.6, 2.0, 2.4, 3.2, 4.0)
+
+
+def band_of(b: Batch) -> Tensor:
+    """Which range each window's spread is in. The spread is measured before its first decision."""
+    return torch.bucketize(b.spread_bps.contiguous(), torch.tensor(EDGES))
+
+
 # --- building the windows, and tuning ---
 
 
@@ -250,12 +262,16 @@ def score(maker: Maker, b: Batch, bonus: float) -> float:
 TRY_ON, CHECK_ON, FINAL_ON = 192, 1536, 4096  # windows
 
 
-def _tune_one(job: tuple[str, float, int]) -> dict:
+def _rows_for(name: str, data: Batch, labels: list[tuple[str, str]], band: int | None) -> Tensor:
+    rows = rows_of(labels, later=True) if name == "prediction" else torch.arange(len(labels))
+    return rows if band is None else rows[band_of(data)[rows] == band]
+
+
+def _tune_one(job: tuple[str, float, int], band: int | None = None) -> dict:
     torch.set_num_threads(2)
     name, bonus, seed = job
     data, labels = fetch(FIT)
-    late = rows_of(labels, later=True)
-    rows = late if name == "prediction" else torch.arange(len(labels))
+    rows = _rows_for(name, data, labels, band)
     spec, began = SPECS[name], time.monotonic()
 
     def scorer(settings: Tensor, at: int) -> Tensor:
@@ -272,6 +288,7 @@ def _tune_one(job: tuple[str, float, int]) -> dict:
         "settings": [round(x, 5) for x in t.settings.tolist()],
         "restart": seed,
         "bonus": bonus,
+        "band": band,
     }
     out |= {"minutes": round((time.monotonic() - began) / 60, 1)}
     print(name, json.dumps(out), flush=True)
@@ -307,11 +324,25 @@ def jobs() -> list[dict]:
     ]
 
 
+def band_jobs() -> list[dict]:
+    return [
+        {
+            "name": f"{n}_{bonus}_{k}_{band}",
+            "args": ["skew.real_rules", "one", n, str(bonus), str(k), "{out}", str(band)],
+            "env": {"SKEW_DELAY": SETTING},
+            "data": [FIT.name],
+        }
+        for n in ("rule", "prediction")
+        for bonus in BAND_BONUSES
+        for k in range(2)
+        for band in range(len(EDGES) + 1)
+    ]
+
+
 def _rescore(t: dict) -> dict:
     torch.set_num_threads(2)
     data, labels = fetch(FIT)
-    late = rows_of(labels, later=True)
-    rows = late if t["name"] == "prediction" else torch.arange(len(labels))
+    rows = _rows_for(t["name"], data, labels, t.get("band"))
     pick = rows[torch.randperm(len(rows), generator=torch.Generator().manual_seed(-1))[:FINAL_ON]]
     some = part(data, pick.sort().values)
     return t | {"score": score(SPECS[t["name"]].build(torch.tensor(t["settings"])), some, t["bonus"])}
@@ -348,6 +379,11 @@ if __name__ == "__main__":
         case ["one", name, bonus, seed, folder]:
             t = _tune_one((name, float(bonus), int(seed)))
             (Path(folder) / f"{name}_{bonus}_{seed}.json").write_text(json.dumps(t))
+        case ["bands", path]:
+            Path(path).write_text(json.dumps(band_jobs()))
+        case ["one", name, bonus, seed, folder, band]:
+            t = _tune_one((name, float(bonus), int(seed)), int(band))
+            (Path(folder) / f"{name}_{bonus}_{seed}_{band}.json").write_text(json.dumps(t))
         case ["gather", folder]:
             gather(Path(folder))
         case _:

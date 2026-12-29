@@ -122,3 +122,15 @@ def test_blank_quotes_when_told_to_stop():
     p[-1] = np.log(0.01)  # a cutoff nothing gets under
     s = fast.summary(rr.table_of(rr.SPECS["fixed"].build(p), b), b)
     assert s["fills"].item() == pytest.approx(0, abs=1e-3)
+
+
+def test_bands_split_windows_by_spread_and_keep_the_day_rules():
+    b = batch(4)
+    b.spread_bps = torch.tensor([0.5, 2.0, 3.0, 50.0])
+    assert rr.band_of(b).tolist() == [0, 1, 2, len(rr.EDGES)]
+    labels = [("A", "2025-07-01"), ("A", "2026-07-01"), ("A", "2026-07-01"), ("A", "2026-12-25")]
+    assert rr._rows_for("rule", b, labels, 0).tolist() == [0]
+    assert rr._rows_for("prediction", b, labels, 0).tolist() == []  # an early day: the regression saw it
+    assert rr._rows_for("prediction", b, labels, None).tolist() == [1, 2, 3]
+    names = [j["name"] for j in rr.band_jobs()]
+    assert len(set(names)) == len(names) == 2 * 6 * 2 * 6
