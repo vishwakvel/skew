@@ -328,7 +328,8 @@ async def _listen(trader: Trader, url: str, retry_s: float = RETRY_S) -> None:
                         ask = {"method": "subscribe", "subscription": {"type": feed, "coin": coin}}
                         await ws.send(json.dumps(ask))
                 while True:  # Bitcoin alone is never silent for so long
-                    trader.message(time.time_ns(), await asyncio.wait_for(ws.recv(), 10))
+                    raw = await asyncio.wait_for(ws.recv(), 10)
+                    trader.message(time.time_ns(), raw)
         except Exception as e:  # noqa: BLE001 whatever it was, connect again: nothing is quoted meanwhile
             log.warning("shard %s reconnecting: %r", trader.name, e)
             trader.since = trader.running = None

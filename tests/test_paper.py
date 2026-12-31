@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import time
 from datetime import date
 
 import numpy as np
@@ -162,3 +163,25 @@ def test_it_reconnects_slowly_and_forgets_its_history(tmp_path):
     assert 2 <= len(opened) <= 4 and opened == [None] * len(opened)
     assert t.tapes["BTC"].quotes.n >= 1 and t.running is None
     assert 60 / paper.RETRY_S * paper.SHARDS <= 15  # half of what the exchange allows
+
+
+def test_a_message_is_stamped_when_it_arrives_not_when_waiting_began(tmp_path):
+    t, sent = paper.Trader(["ADA"], tmp_path), []
+    message = next(raw for _, raw in feed(["BTC"], 5) if '"bbo"' in raw and "null" not in raw)
+
+    async def server(ws):
+        for _ in range(4):
+            await ws.recv()
+        await asyncio.sleep(0.5)
+        sent.append(time.time_ns())
+        await ws.send(message)
+        await ws.wait_closed()
+
+    async def go():
+        async with serve(server, "127.0.0.1", 0) as s:
+            url = f"ws://127.0.0.1:{s.sockets[0].getsockname()[1]}"
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(paper._listen(t, url), 1.0)
+
+    asyncio.run(go())
+    assert t.heard >= sent[0] // 1000
