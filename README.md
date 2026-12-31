@@ -19,16 +19,16 @@ A reinforcement learning market maker, trained against adversarial dealers and t
 
 In a [locked exam](docs/agent.md) against 8 hidden rival types on 34 coins kept out of training, five agents:
 
-- beat the best heavily tuned rule by **16.7%**, GLFT by 82% and Avellaneda-Stoikov by 100%
-- beat it against all 8 rival types, with every training seed
+- beat the best heavily tuned rule by **14.1%**, GLFT by 54% and Avellaneda-Stoikov by 69%
+- beat it against 7 of the 8 rival types, with every training seed
 - stayed above zero under every attack searched for, where the best rule fell to -4.7
 
-This was the second exam. The first missed one of its seven pass marks, and
-[the write-up](docs/agent.md) covers both.
+This was the final agent's own exam, the project's third. An earlier agent missed one of seven pass marks
+in the first and won the second by 16.7%, and [the write-up](docs/agent.md) covers all three.
 
 ### Recorded real markets
 
-One retrained agent, for the simulator and real order books alike, in a
+The same agent, in a
 [locked test](docs/real-markets.md) on two new days and 30 coins, at equal trading volume:
 
 - **tied the best formula**: its cost per fill was 2.1% higher (95% range: 4.5% higher to 0.6% lower), so
@@ -45,7 +45,8 @@ of this is evidence of profit.
 - Live recorder: running.
 - [Simulated market](docs/simulator.md) and [learning agent](docs/agent.md): done.
 - [Recorded real markets](docs/real-markets.md): done.
-- Next: a locked test on 14 new days and coins kept out of training.
+- Running: a [locked test](exams/final.json) on 14 new days, from 1 January 2027, and 18 coins kept out of
+  training.
 
 Paper trading only: no wallets, keys or orders.
 

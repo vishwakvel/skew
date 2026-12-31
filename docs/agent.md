@@ -1,10 +1,35 @@
-# The learning agent and its two locked exams
+# The learning agent and its three locked exams
 
 A small network with memory quotes both sides, sizes nothing, and may switch a side off. It is trained
 in the [simulated market](simulator.md) and tested on rival types and coins kept out of its training.
 Scores are points per 300-step game. They are not a profit forecast.
 
-## Result
+## Result: the final agent, third exam
+
+The final agent quotes in this simulator and on [real order books](real-markets.md). It sat its own exam
+on 31 December 2026, against 8 new hidden rival types, with the same seven pass marks. It met all of them.
+
+| Pass mark | Needed | Third exam |
+|---|---|---|
+| Lead over the best tuned rule | 10% | **14.1%** |
+| Lead without the agent's best rival type | 10% | **13.4%** |
+| 95% interval of the lead, across training seeds | above 0 | **13.1% to 15.1%** |
+| Hidden rival types beaten | 6 of 8 | **7** |
+| Training seeds ahead of the rule | 5 of 5 | **5** |
+| Worst score an attacker could force | 0 or more | **+1.81** |
+| Normal score lost to attack training | 5% at most | **0.4%** |
+
+It scored 24.6 against 21.6 for the best rule, 16.0 for GLFT (54% more) and 14.5 for Avellaneda-Stoikov
+(69% more). It was ahead on 32 of 34 coins, and behind one rival type, `gridbot` (21.3 against 22.2).
+Attackers pushed the best rule to -4.7. SOL still loses money: -1.2.
+
+**Scores from different exams cannot be compared**, because the rivals differ. Checked afterwards, the
+second exam's agent leads by 13.0% on these rivals. So the final agent, which also handles real markets,
+is about as good here as the one trained for the simulator alone.
+
+The rest of this page is about the earlier agent and its two exams, unless it says otherwise.
+
+## The first two exams
 
 Pass marks, code, rivals and agents were hashed and pushed before each exam. Each was opened once.
 
@@ -109,19 +134,20 @@ Then the rule was made stronger (below) and the agent's lead fell to about 15%.
 
 - It is a simulator. How much customers care about price, how often they arrive and how often pick-offs
   hit us are assumptions.
-- The 34 test coins are held out of training, but not untouched. Earlier prototypes used them, both exams
-  share them, and the harder training markets were added after seeing the agent do badly on SOL, a test
+- The 34 test coins are held out of training, but not untouched. Earlier prototypes used them, all three
+  exams share them, and the harder training markets were added after seeing the agent do badly on SOL, a test
   coin. Without SOL the second lead is 16.4%.
 - Hidden rivals were written by a separate AI coding agent told not to look at this agent, and stayed
-  unread until each exam. It was not fully blind: a short project summary was visible to it. No outside
-  person wrote any.
+  unread until each exam. It was not fully blind: a short project summary was visible to it, by the third
+  exam with earlier headline results, though nothing on how the agent works. No outside person wrote any.
 - Formulas were tuned with six searches each for each exam. A reviewer's version of the rule with 12 more
   terms cut the first agent's development lead by a further 1.6 points. It was not in the exams.
 - Seven design experiments were run, all on development rivals.
 
 ## Reproduce
 
-Exam 1 is at git tag `sim-exam-1`, and its files are in `exams/first`.
+The exams are at git tags `sim-exam-1` to `sim-exam-3`. The files of the first two are in `exams/first`
+and `exams/second`.
 
 ```
 python -m skew.train recipe SEED FOLDER   # one agent, about 70 minutes with five at once
