@@ -45,6 +45,7 @@ of this is evidence of profit.
 - Live recorder: running.
 - [Simulated market](docs/simulator.md) and [learning agent](docs/agent.md): done.
 - [Recorded real markets](docs/real-markets.md): done.
+- Live paper trading: running. On its first 30 live windows, all 12,000 decisions matched the replay.
 - Running: a [locked test](exams/final.json) on 14 new days, from 1 January 2027, and 18 coins kept out of
   training.
 
@@ -54,6 +55,14 @@ Paper trading only: no wallets, keys or orders.
 
 ```
 uv run pytest
+```
+
+## Paper trade live
+
+```
+python -m skew.paper run               # quote on live prices with pretend money, until stopped
+python -m skew.page                    # keep data/paper/live.html up to date
+python -m skew.paper match 2027-01-01  # replay a finished day and compare every decision
 ```
 
 ## Record live data
