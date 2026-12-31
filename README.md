@@ -11,7 +11,11 @@ A reinforcement learning market maker, trained against adversarial dealers and t
 - **Baselines:** Avellaneda-Stoikov, GLFT and a heavily tuned rule, all given the same information and costs.
 - **Locked exams:** pass marks are written before each final test, and each test is opened once.
 
-## Results so far (simulator only)
+## Results so far
+
+**In the simulator it wins. On real data it ties.**
+
+### Simulator
 
 In a [locked exam](docs/agent.md) against 8 hidden rival types on 34 coins kept out of training, five agents:
 
@@ -20,13 +24,28 @@ In a [locked exam](docs/agent.md) against 8 hidden rival types on 34 coins kept 
 - stayed above zero under every attack searched for, where the best rule fell to -4.7
 
 This was the second exam. The first missed one of its seven pass marks, and
-[the write-up](docs/agent.md) covers both. None of this is evidence of profit in a real market.
+[the write-up](docs/agent.md) covers both.
+
+### Recorded real markets
+
+One retrained agent, for the simulator and real order books alike, in a
+[locked test](docs/real-markets.md) on two new days and 30 coins, at equal trading volume:
+
+- **tied the best formula**: its cost per fill was 2.1% higher (95% range: 4.5% higher to 0.6% lower), so
+  it **missed its pass mark**. That formula was tuned apart for each of six spread ranges
+- cost 9% less per fill than GLFT and 7% less than Avellaneda-Stoikov
+- did worse than the average real market maker, with about half of that gap from speed and place in line
+
+An early 20% lead on real data turned out to be an unfair comparison, and
+[the write-up](docs/real-markets.md) says how. Every maker here loses money before any rebates, so none
+of this is evidence of profit.
 
 ## Status
 
 - Live recorder: running.
 - [Simulated market](docs/simulator.md) and [learning agent](docs/agent.md): done.
-- Next: the same agent on recorded, then live, real markets.
+- [Recorded real markets](docs/real-markets.md): done.
+- Next: a locked test on 14 new days and coins kept out of training.
 
 Paper trading only: no wallets, keys or orders.
 
