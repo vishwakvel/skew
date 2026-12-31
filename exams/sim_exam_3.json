@@ -68,5 +68,25 @@
    "src/skew/windows.py": "d3b21829c8e5ff0f4d7db02a5304df7237c6108618cc1e5b378b4abc953ae6fd",
    "uv.lock": "54e592d97dd06b67630148a0be968c3124ae4accd9709f620553ef135b7b33bc"
   }
+ },
+ "agents": {
+  "at": "2026-12-31T06:24:45+00:00",
+  "versions": {
+   "python": "3.14.11",
+   "torch": "2.16.0",
+   "machine": "arm64"
+  },
+  "files": {
+   "agents/lean/base_11.pt": "b24d67a05a570d125f20428124f9f19beb25f4c9f800d8645152dd02ce6023b6",
+   "agents/lean/base_12.pt": "ac6fbcf24fea3b463dd5bef3596a548f2d994d209183db9d827f54bce5e8e4bb",
+   "agents/lean/base_13.pt": "68e4b424c85878b660d97c0a76c39000f845091a58892bd13c932afd267362f2",
+   "agents/lean/base_14.pt": "a4a095f04c5d3b393567ee749e857bfdd308c22300caaadb97ff8090fda053c8",
+   "agents/lean/base_15.pt": "916a50721f9ebd29f176678f9f60cce77da5992defb67a0531a6e28808078667",
+   "agents/lean/final_11.pt": "aa35f222ff731ddaee28d8a10c7281431ed083350b55f6eefae324a8ff7c1ef0",
+   "agents/lean/final_12.pt": "e7709d83c2ddbd3eb781d2f89d3f735af91465bda62897b286783f5b1829117f",
+   "agents/lean/final_13.pt": "2b26d239ff84c2d3d3434d0cd6927f50d3894c808dd625d4b68c16ca60fe64b9",
+   "agents/lean/final_14.pt": "0bcd731f1fad6678cdc2f1dcc13b999f0db13dbe363436bc5a4c54d6c6668095",
+   "agents/lean/final_15.pt": "3f9365cb6e9ae83afad2b4506a9f0b990cd9aff8699044377df38ec7e0cf3d89"
+  }
  }
 }
