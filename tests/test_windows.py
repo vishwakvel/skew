@@ -137,3 +137,22 @@ def test_held_out_coin_is_refused():
 def test_unfinished_day_is_refused():
     with pytest.raises(ValueError, match="not over"):
         w.windows("HYPE", date(2999, 1, 1), "live", seed=0, count=1)
+
+
+def test_held_out_windows_need_a_reason_and_the_opening(monkeypatch, tmp_path):
+    from skew import windows as w
+
+    day, asked = date(2026, 12, 25), []
+    for reason in (None, "final test"):  # nothing is open yet, whatever the reason
+        with pytest.raises(PermissionError):
+            w.windows("SOL", day, "live", 0, root=tmp_path, reason=reason)
+    (tmp_path / "exams/freeze.json").parent.mkdir(exist_ok=True)
+    (tmp_path / "exams/freeze.json").write_text("{}")
+    monkeypatch.setattr(
+        w, "load_day", lambda coin, day, source, reason, root: asked.append((coin, reason)) or 1 / 0
+    )
+    with pytest.raises(PermissionError):
+        w.windows("SOL", day, "live", 0, root=tmp_path)
+    with pytest.raises(ZeroDivisionError):
+        w.windows("SOL", day, "live", 0, root=tmp_path, reason="final test")
+    assert asked == [("SOL", "final test")]

@@ -51,7 +51,7 @@ def test_attack_verdict():
 
 @pytest.fixture
 def project(tmp_path):
-    for folder, name in (("src/skew", "sim.py"), ("configs", "rules.json"), ("agents", "final_1.pt")):
+    for folder, name in (("src/skew", "sim.py"), ("configs", "rules.json"), (exam.AGENTS, "final_1.pt")):
         (tmp_path / folder).mkdir(parents=True)
         (tmp_path / folder / name).write_text("one")
     return tmp_path
@@ -61,7 +61,7 @@ def test_lock_catches_any_change(project):
     exam.lock(project, "code")
     exam.lock(project, "agents")
     exam.verify(project)
-    for name in ("src/skew/sim.py", "configs/rules.json", "agents/final_1.pt"):
+    for name in ("src/skew/sim.py", "configs/rules.json", f"{exam.AGENTS}/final_1.pt"):
         (project / name).write_text("two")
         with pytest.raises(exam.Changed, match=name.split("/")[-1]):
             exam.verify(project)

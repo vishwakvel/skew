@@ -6,9 +6,7 @@ python -m skew.exam open          refuses if anything changed or it was opened b
 python -m skew.exam rehearse      the same steps, smaller, on development rivals and training coins
 """
 
-import hashlib
 import json
-import platform
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -26,15 +24,17 @@ from skew.agent import load
 from skew.attack import fixed_attack, search_network, search_rule
 from skew.baselines import SPECS, Maker
 from skew.data import CONFIGS
+from skew.locks import VERSIONS, hashes
 from skew.retired import RETIRED
 from skew.rivals import DEVELOPMENT, RIVALS, TRAINING
 from skew.sim import MARKETS, Market
 from skew.train import rival_rule
 
 ROOT = CONFIGS.parent
-# the second exam: the first is kept in exams/first
-LOCK, RESULT = "exams/sim_exam_2.json", "exams/sim_exam_2_result.json"
-JOURNAL = "exams/sim_exam_2_jobs.jsonl"
+# the third exam, for the final agent: the first two are kept in exams/first and exams/second
+LOCK, RESULT = "exams/sim_exam_3.json", "exams/sim_exam_3_result.json"
+JOURNAL = "exams/sim_exam_3_jobs.jsonl"
+AGENTS = "agents/lean"
 TEST_MARKETS = CONFIGS / "markets_heldout.json"
 LEAD, KINDS_NEEDED = 0.10, 6
 WORST_ATTACK, NORMAL_LOSS = 0.0, 0.05
@@ -152,24 +152,16 @@ def formulas(name: str) -> dict[str, Callable[[], Maker]]:
 # --- the lock ---
 
 
-def _hashes(root: Path, patterns: Sequence[str]) -> dict[str, str]:
-    files = sorted(f for p in patterns for f in root.glob(p))
-    return {str(f.relative_to(root)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
-
-
 PARTS = {
     "code": ("src/skew/*.py", "configs/*.json", "attackers/*.pt", "pyproject.toml", "uv.lock"),
-    "agents": ("agents/*.pt",),
+    "agents": (f"{AGENTS}/*.pt",),
 }
-
-
-VERSIONS = {"python": platform.python_version(), "torch": torch.__version__, "machine": platform.machine()}
 
 
 def _compare(root: Path, part: str, locked: dict) -> None:
     if part not in locked:
         raise Changed(f"{part} not locked")
-    now, then = _hashes(root, PARTS[part]), locked[part]["files"]
+    now, then = hashes(root, PARTS[part]), locked[part]["files"]
     changed = [f for f in now | then if now.get(f) != then.get(f)]
     if changed:
         raise Changed(f"changed since the lock: {changed}")
@@ -188,7 +180,7 @@ def lock(root: Path, part: str) -> None:
         raise FileExistsError(f"{part} is already locked")
     if part == "agents":
         _compare(root, "code", locked)
-    files = _hashes(root, PARTS[part])
+    files = hashes(root, PARTS[part])
     if not files:
         raise Changed(f"no {part} to lock")
     now = datetime.now(UTC).isoformat(timespec="seconds")
@@ -219,9 +211,10 @@ def start(root: Path) -> Path:
 
 
 def hidden() -> dict:
-    from skew.hidden import HIDDEN
+    from skew.hidden import HIDDEN as SECOND
+    from skew.hidden_3 import HIDDEN
 
-    if len(HIDDEN) != 8 or set(HIDDEN) & {*TRAINING, *DEVELOPMENT, *RETIRED}:
+    if len(HIDDEN) != 8 or set(HIDDEN) & {*TRAINING, *DEVELOPMENT, *RETIRED, *SECOND}:
         raise Changed("there must be 8 hidden rivals with names of their own")
     return HIDDEN
 
@@ -283,7 +276,7 @@ def _maker(name: str, folder: Path) -> Callable[[], Maker]:
 
 def _join_hidden() -> None:
     try:
-        from skew.hidden import HIDDEN
+        from skew.hidden_3 import HIDDEN
     except ModuleNotFoundError:
         return
     RIVALS.update(HIDDEN)
@@ -379,7 +372,7 @@ def sit(
 
 def main(command: str) -> None:
     show = lambda out: print(json.dumps({p: out[p]["verdict"] for p in ("main", "attack")}, indent=1))
-    agents = ROOT / "agents"
+    agents = ROOT / AGENTS
     match command:
         case "lock-code":
             hidden()
@@ -398,7 +391,7 @@ def main(command: str) -> None:
             path.write_text(json.dumps(json.loads(path.read_text()) | out, indent=1) + "\n")
             show(out)
         case "rehearse":
-            folder = ROOT / "data/agents/rehearsal"
+            folder = ROOT / "data/agents/rehearsal_3"
             check_agents(folder, DEVELOPMENT, MARKETS, pairs=3)
             small = Sizes(games=3000, searches=SEARCHES[::2], victims=2, rounds=2, episodes=30)
             show(sit(folder, DEVELOPMENT, MARKETS, 4_000_000_000, folder / "jobs.jsonl", small))

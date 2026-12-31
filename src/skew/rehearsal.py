@@ -23,7 +23,7 @@ import torch
 from skew import real_rules as rr
 from skew.agent import load
 from skew.data import DAY_US
-from skew.exam import VERSIONS, _hashes
+from skew.locks import VERSIONS, hashes
 from skew.real_agent import real_inputs, tables
 from skew.referee import replay, request_cost
 from skew.replay import outcomes
@@ -66,26 +66,34 @@ RULES = {
 def lock(root: Path = Path(".")) -> None:
     now = datetime.now(UTC).isoformat(timespec="seconds")
     text = json.dumps(
-        {"rules": RULES, "at": now, "versions": VERSIONS, "files": _hashes(root, FILES)}, indent=1
+        {"rules": RULES, "at": now, "versions": VERSIONS, "files": hashes(root, FILES)}, indent=1
     )
     (root / LOCK).parent.mkdir(exist_ok=True)
     with open(root / LOCK, "x") as f:
         f.write(text + "\n")
 
 
-def chosen_days(root: Path = Path(".")) -> list[date]:
+def chosen_days(root: Path = Path("."), first: date = FIRST, count: int = DAYS) -> list[date]:
     """The days the rules pick. A day with too much missing is replaced by the next one."""
-    good, day = [], FIRST
-    while len(good) < DAYS:
-        x = _live_day("BTC", day, root)
-        if x.usable and sum(b - a for a, b in x.gaps) <= MOST_MISSING * DAY_US:
+    good, day = [], first
+    while len(good) < count:
+        if complete(day, root):
             good.append(day)
         day += timedelta(days=1)
     return good
 
 
+def complete(day: date, root: Path = Path(".")) -> bool:
+    """Whether little enough of a finished day is missing. Raises if the day is not over."""
+    try:
+        x = _live_day("BTC", day, root)
+    except FileNotFoundError:  # nothing was recorded at all
+        return False
+    return x.usable and sum(b - a for a, b in x.gaps) <= MOST_MISSING * DAY_US
+
+
 def _data(days: list[date], root: Path) -> dict[str, str]:
-    return _hashes(root, [f"data/live/{d}/*" for d in days])
+    return hashes(root, [f"data/live/{d}/*" for d in days])
 
 
 def open_days(days: list[date], root: Path = Path(".")) -> None:
@@ -107,7 +115,7 @@ def check_open(days: list[date], root: Path = Path("."), opened: bool = False) -
         return
     if not (root / LOCK).exists():
         raise PermissionError("the rules are not locked yet")
-    locked, now = json.loads((root / LOCK).read_text()), _hashes(root, FILES)
+    locked, now = json.loads((root / LOCK).read_text()), hashes(root, FILES)
     changed = [f for f in now | locked["files"] if now.get(f) != locked["files"].get(f)]
     if changed or locked["rules"] != RULES or locked["versions"] != VERSIONS:
         raise PermissionError(f"changed since the lock: {changed or 'rules or versions'}")
@@ -139,9 +147,11 @@ def in_windows(ts: np.ndarray, begins: np.ndarray) -> np.ndarray:
     return (k >= 0) & (ts <= begins[np.maximum(k, 0)] + SECONDS * SEC)
 
 
-def _real_makers(coin: str, day: date, starts: np.ndarray, delay: int) -> tuple[np.ndarray, list[str]]:
+def _real_makers(
+    coin: str, day: date, starts: np.ndarray, delay: int, reason: str | None = None
+) -> tuple[np.ndarray, list[str]]:
     """Every real fill inside the same windows, and the wallet that made it."""
-    x = _live_day(coin, day, Path("."))
+    x = _live_day(coin, day, Path("."), reason)
     q, t = x.quotes, x.trades
     ts = t["ts"].to_numpy()
     inside = in_windows(ts, starts + delay)
@@ -152,12 +162,12 @@ def _real_makers(coin: str, day: date, starts: np.ndarray, delay: int) -> tuple[
 
 
 @torch.no_grad()
-def _play(job: tuple[str, date, tuple[str, ...], int]) -> dict | None:
+def _play(job: tuple[str, date, tuple[str, ...], int, str | None]) -> dict | None:
     """One coin and day: {(fill rule, maker): [KEPT, bonus, window]}."""
     torch.set_num_threads(1)
-    coin, day, fill_rules, step = job
+    coin, day, fill_rules, step, reason = job
     news, order = rr.DELAYS[rr.SETTING]
-    found = windows(coin, day, "live", 0, None, news)[::step]
+    found = windows(coin, day, "live", 0, None, news, reason=reason)[::step]
     if not found:
         return None
     b, played = outcomes(found, order), {}
@@ -182,7 +192,7 @@ def _play(job: tuple[str, date, tuple[str, ...], int]) -> dict | None:
             key = name.stem if isinstance(name, Path) else name
             played[rule, key] = np.array(rows[rule], float).transpose(1, 0, 2)
     starts = np.array([w.start for w in found])
-    real = _real_makers(coin, day, starts, order) if step == 1 and news is None else (np.zeros(0), [])
+    real = _real_makers(coin, day, starts, order, reason) if step == 1 and news is None else (np.zeros(0), [])
     return {
         "coin": coin,
         "day": str(day),
@@ -195,12 +205,19 @@ def play(days: list[date], step: int = 1, workers: int = 8) -> None:
     open_days(days)
     if not bots():
         raise FileNotFoundError("no final bots")
-    folder = OUT / "_".join(map(str, days))
+    pairs = [(c, d) for d in days for c in rr.recorded_coins()]
+    play_all(pairs, OUT / "_".join(map(str, days)), step, workers)
+
+
+def play_all(
+    pairs: list[tuple[str, date]], folder: Path, step: int = 1, workers: int = 8, reason: str | None = None
+) -> None:
+    """Every maker on every coin and day, at the delay this process was started with."""
     folder.mkdir(parents=True, exist_ok=True)
     rules = FILL_RULES if rr.SETTING in ("recorded", "0") else FILL_RULES[:1]
     if (folder / f"{rr.SETTING}_strict.npz").exists():
         raise FileExistsError(f"{folder} already has the {rr.SETTING} delay")
-    jobs = [(c, d, rules, step) for d in days for c in rr.recorded_coins()]
+    jobs = [(c, d, rules, step, reason) for c, d in pairs]
     with ProcessPoolExecutor(workers) as pool:
         parts = [p for p in pool.map(_play, jobs) if p]
     size = [len(p["hour"]) for p in parts]
@@ -258,14 +275,14 @@ class Scores:
         by_fills = t["dollars"] * t["fills"] / np.maximum(t["fills"] + t["hedges"], 1e-9)
         return owed / np.maximum(by_fills, 1e-9) * 1e4
 
-    def cost(self, maker: str, weight=None, closing: bool = True, maker_fee: bool = False) -> np.ndarray:
+    def cost(self, maker: str, weight=None, closing: float = 1, maker_fee: float = 0) -> np.ndarray:
         """Cost a fill at each of VOLUMES, on straight lines between bonuses. NaN where it never trades so much."""
         n = (self.windows * (self.even if weight is None else weight)).sum()
         fills = self.total(maker, "fills", weight) / n
         paid = self.charge(maker, weight) * fills - self.total(maker, "profit", weight) / n
-        for what, wanted in (("closing", closing), ("maker_fees", maker_fee)):
-            if wanted:
-                paid = paid + self.total(maker, what, weight) / n
+        for what, share in (("closing", closing), ("maker_fees", maker_fee)):
+            if share:
+                paid = paid + share * self.total(maker, what, weight) / n
         order, x = np.argsort(fills), np.array(VOLUMES)
         return np.where(x > fills.max(), np.nan, np.interp(x, fills[order], paid[order]) / x)
 
@@ -342,7 +359,18 @@ def _against_real_makers(folder: Path, makers: list[str]) -> dict:
 
 def judge(days: list[date]) -> dict:
     check_open(days, opened=True)
-    folder, makers = OUT / "_".join(map(str, days)), [p.stem for p in bots()]
+    out = summary(OUT / "_".join(map(str, days)), days)
+    text = json.dumps(out, indent=1) + "\n"
+    if max(days) > LAST_OPEN:
+        with open(RESULT, "x") as f:  # scored once
+            f.write(text)
+    else:
+        (OUT / "_".join(map(str, days)) / "result.json").write_text(text)
+    return out
+
+
+def summary(folder: Path, days: list[date]) -> dict:
+    makers = [p.stem for p in bots()]
     s = Scores(np.load(folder / "recorded_strict.npz"))
     ours = np.mean([s.score_by_coin(m) for m in makers], 0)
     best = max((s.score_by_coin(n) for n in s.formulas), key=np.mean)
@@ -361,12 +389,6 @@ def judge(days: list[date]) -> dict:
             }
     if (folder / "real_makers.npz").exists():
         out["real_makers"] = _against_real_makers(folder, makers)
-    text = json.dumps(out, indent=1) + "\n"
-    if max(days) > LAST_OPEN:
-        with open(RESULT, "x") as f:  # scored once
-            f.write(text)
-    else:
-        (folder / "result.json").write_text(text)
     return out
 
 

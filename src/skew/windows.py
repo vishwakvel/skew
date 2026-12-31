@@ -209,14 +209,14 @@ def back_to_back(begin: int, end: int) -> np.ndarray:
     return np.arange(begin + BEFORE * SEC, end - (SECONDS + AFTER) * SEC + 1, SECONDS * SEC)
 
 
-def _live_day(coin: str, day: date, root: Path) -> Day:
+def _live_day(coin: str, day: date, root: Path, reason: str | None = None) -> Day:
     """A finished recorded day, kept by coin because the recording mixes all coins together."""
     if datetime.now(UTC) < datetime(day.year, day.month, day.day, tzinfo=UTC) + timedelta(days=1, minutes=5):
         raise ValueError(f"{day} is not over yet")
     base = root / "data/windows/live" / str(day)
     paths = [base / f"{coin}.{x}" for x in ("quotes.parquet", "trades.parquet", "json")]
     if not paths[2].exists():
-        x = load_day(coin, day, "live", root=root)
+        x = load_day(coin, day, "live", reason, root)
         base.mkdir(parents=True, exist_ok=True)
         x.quotes.write_parquet(paths[0])
         x.trades.write_parquet(paths[1])
@@ -240,13 +240,13 @@ def windows(
     count: int | None = None,
     info_delay_us: int | None = None,
     root: Path = Path("."),
+    reason: str | None = None,
 ) -> list[Window]:
     """`count` windows at random times, or back to back over the whole day if `count` is None."""
     if coin not in _config("coins")["train"]:
-        # Held-out windows belong to the final test, which will open them with a logged reason.
-        check_access(coin, day, None, root)
+        check_access(coin, day, reason, root)  # held-out windows belong to the final test
     load = (
-        (lambda c: _live_day(c, day, root))
+        (lambda c: _live_day(c, day, root, reason))
         if source == "live"
         else (lambda c: load_day(c, day, source, root=root))
     )
@@ -274,12 +274,14 @@ def history_days(root: Path = Path(".")) -> list[date]:
 # --- funding rates ---
 
 
-def fetch_funding(names: Sequence[str], days: Sequence[date], root: Path = Path(".")) -> None:
+def fetch_funding(
+    names: Sequence[str], days: Sequence[date], root: Path = Path("."), reason: str | None = None
+) -> None:
     """Public hourly rates, one request per coin and day, well under the exchange's limit."""
     folder = root / "data/funding"
     folder.mkdir(parents=True, exist_ok=True)
     for coin in names:
-        check_access(coin, date(2025, 7, 1), None, root)
+        check_access(coin, date(2025, 7, 1), reason, root)
         path = folder / f"{coin}.json"
         rows = {int(a): b for a, b in json.loads(path.read_text())} if path.exists() else {}
         for day in days:
