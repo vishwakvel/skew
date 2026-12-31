@@ -109,8 +109,8 @@ simulator specialists.
 
 **Attack training** took two rounds. After the first, one of 15 searches pushed one seed to -1.02. The
 attackers found were added to training. After the second, 25 fresh searches failed to push any seed below
-+1.85, at a cost of 0.6% of its normal score. This agent has not yet taken a locked simulator exam. The
-16.7% in [the simulator write-up](agent.md) belongs to its predecessor.
++1.85, at a cost of 0.6% of its normal score. This agent later passed its own
+locked simulator exam, 14.1% ahead of the best rule: see [the simulator write-up](agent.md).
 
 ## What went wrong on the way
 
