@@ -143,3 +143,11 @@ python -m skew.windows funding DAY...    # funding rates
 python -m skew.rehearsal play DAY...     # every maker through the referee, 26 minutes for two days
 python -m skew.rehearsal judge DAY...
 ```
+
+## Live paper trading
+
+On 1 January 2027 the agent, the rule and GLFT quoted live prices with pretend money. Replaying the day for
+the 30 training coins gave 2,089,335 decisions, 99.9993% of them identical, with the same profit.
+
+A 14-day test on 18 held-out coins (`exams/final.json`) was locked, then stopped on its first day to finish
+the project. It was never opened, so it has no result.
