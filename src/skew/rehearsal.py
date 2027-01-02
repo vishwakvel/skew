@@ -89,7 +89,17 @@ def complete(day: date, root: Path = Path(".")) -> bool:
         x = _live_day("BTC", day, root)
     except FileNotFoundError:  # nothing was recorded at all
         return False
-    return x.usable and sum(b - a for a, b in x.gaps) <= MOST_MISSING * DAY_US
+    return x.usable and missing(x.gaps, day) <= MOST_MISSING * DAY_US
+
+
+def missing(gaps: list[tuple[int, int]], day: date) -> int:
+    """Microseconds of the day inside any gap. One outage can be listed twice, or began the day before."""
+    total, covered, end = 0, midnight(day), midnight(day) + DAY_US
+    for a, b in sorted(gaps):
+        a, b = max(a, covered), min(b, end)
+        if b > a:
+            total, covered = total + b - a, b
+    return total
 
 
 def _data(days: list[date], root: Path) -> dict[str, str]:

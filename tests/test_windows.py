@@ -1,3 +1,5 @@
+import io
+import json
 from datetime import date
 
 import numpy as np
@@ -156,3 +158,37 @@ def test_held_out_windows_need_a_reason_and_the_opening(monkeypatch, tmp_path):
     with pytest.raises(ZeroDivisionError):
         w.windows("SOL", day, "live", 0, root=tmp_path, reason="final test")
     assert asked == [("SOL", "final test")]
+
+
+def test_half_fetched_funding_is_fetched_again(monkeypatch, tmp_path):
+    day, asked = date(2026, 12, 24), []
+    hours = [w.midnight(day) // 1000 + k * 3_600_000 for k in range(24)]
+
+    def reply(request, timeout):
+        asked.append(request)
+        some = hours[:15] if len(asked) == 1 else hours
+        return io.BytesIO(json.dumps([{"time": h, "fundingRate": "0.1"} for h in some]).encode())
+
+    monkeypatch.setattr(w.urllib.request, "urlopen", reply)
+    monkeypatch.setattr(w.time, "sleep", lambda s: None)
+    for _ in range(3):
+        w.fetch_funding(["ADA"], [day], tmp_path)
+    assert len(asked) == 2 and len(w.funding_rates("ADA", tmp_path)) == 24
+
+
+def test_a_cached_day_appears_whole_or_not_at_all(monkeypatch, tmp_path):
+    day, seen = date(2026, 12, 24), []
+    folder = tmp_path / "data/windows/live" / str(day)
+    monkeypatch.setattr(w, "load_day", lambda *a: made_up_day())
+    real = w.pl.DataFrame.write_parquet
+
+    def watched(self, path, *a, **kw):
+        seen.append(str(path))
+        return real(self, path, *a, **kw)
+
+    monkeypatch.setattr(w.pl.DataFrame, "write_parquet", watched)
+    w._live_day("ADA", day, tmp_path)
+    final = {"ADA.quotes.parquet", "ADA.trades.parquet", "ADA.json"}
+    assert {p.name for p in folder.iterdir()} == final  # nothing left over
+    assert len(seen) == 2 and not any(p.endswith(tuple(final)) for p in seen)
+    assert w._live_day("ADA", day, tmp_path).quotes.equals(made_up_day().quotes)

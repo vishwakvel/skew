@@ -185,3 +185,38 @@ def test_a_message_is_stamped_when_it_arrives_not_when_waiting_began(tmp_path):
 
     asyncio.run(go())
     assert t.heard >= sent[0] // 1000
+
+
+def test_a_quiet_coin_still_gets_its_result(tmp_path):
+    t, end = paper.Trader(["ADA"], tmp_path), START + 705 * SEC
+    messages = feed(["BTC", "ADA"], BEFORE + 20 + 850)
+    quiet = [m for m in messages if '"ADA"' not in m[1] or m[0] // 1000 < end - 30 * SEC]
+    drive(t, quiet, end + 102 * SEC)
+    rows = [json.loads(x) for x in (tmp_path / "results-0.jsonl").read_text().splitlines()]
+    assert [r["start"] for r in rows] == [START] * 3
+
+
+def test_a_break_after_a_window_keeps_what_was_finished(tmp_path):
+    t = paper.Trader(["ADA"], tmp_path)
+    drive(t, feed(["BTC", "ADA"], BEFORE + 20 + 420), START + 401 * SEC)
+    t.connected((START + 402 * SEC) * 1000)
+    assert len(list(tmp_path.glob("decisions/*/*.npz"))) == 1
+    r = paper.Running(START, ["ADA"], [0])
+    t.unscored = [(r, 0)]  # its data is already complete
+    t.connected((START + 720 * SEC) * 1000)
+    assert t.unscored == [(r, 0)]
+
+
+def test_the_days_losses_survive_a_restart(ran):
+    root, t = ran
+    again = paper.Trader(["ADA", "SOL"], root)
+    assert t.lost and again.lost == pytest.approx(t.lost, abs=1e-5)
+
+
+def test_the_alive_file_is_never_half_written(tmp_path, monkeypatch):
+    path = tmp_path / "alive-0.json"
+    paper._alive(path, {"now": 1, "trading": []})
+    monkeypatch.setattr(paper.os, "replace", lambda a, b: None)  # stopped just before the swap
+    paper._alive(path, {"now": 2, "trading": []})
+    assert json.loads(path.read_text())["now"] == 1
+    assert [p.name for p in tmp_path.glob("alive-*.json")] == ["alive-0.json"]

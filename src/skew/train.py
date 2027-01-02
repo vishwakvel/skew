@@ -315,6 +315,15 @@ def train(plan: Plan, path: Path) -> Agent:
 
     note(plan=asdict(plan))
     every, chunks = max(1, plan.episodes // plan.checks), plan.steps // plan.chunk
+
+    def measure() -> dict[str, float]:
+        scores = {"score": check(agent, plan, arena.rule)} if arena else {}
+        return scores | ({"real": practice.check(agent)} if practice else {})
+
+    if plan.begin:  # what later versions may lose is counted from here
+        tops = kept_scores = measure()
+        best, kept = sum(tops.values()), copy.deepcopy(agent.state_dict())
+        note(episode=0, **{k: round(x, 2) for k, x in tops.items()})
     for i in range(plan.episodes):
         for opt in opts:
             for group in opt.param_groups:
@@ -326,8 +335,7 @@ def train(plan: Plan, path: Path) -> Agent:
             for _ in range(chunks):
                 between()
         if (i + 1) % every == 0:
-            scores = {"score": check(agent, plan, arena.rule)} if arena else {}
-            scores |= {"real": practice.check(agent)} if practice else {}
+            scores = measure()
             minutes = round((time.monotonic() - began) / 60, 1)
             note(episode=i + 1, minutes=minutes, **{k: round(x, 2) for k, x in scores.items()})
             score = sum(scores.values())

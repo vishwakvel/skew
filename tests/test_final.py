@@ -2,7 +2,7 @@ import gzip
 import json
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import numpy as np
@@ -53,9 +53,16 @@ def test_active_coins():
     assert f.active(seen) == ["A", "E"]
 
 
+class NewYearsEve(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 31, 12, tzinfo=UTC)
+
+
 @pytest.fixture
 def locked(monkeypatch, tmp_path):
     """A locked test of two days on one coin, in a made-up project."""
+    monkeypatch.setattr(f, "datetime", NewYearsEve)
     monkeypatch.setattr(f, "DAYS", 2)
     monkeypatch.setattr(f, "facts", lambda coins: FACTS)
     monkeypatch.setattr(f, "activity", lambda coins, days, root: {"SOL": [9000.0, 1.0], "MINA": [10.0, 1.0]})
@@ -76,7 +83,9 @@ def record(monkeypatch, root, missing):
             raise ValueError(f"{day} is not over yet")
         if lost[day] is None:
             raise FileNotFoundError(day)
-        return SimpleNamespace(usable=True, gaps=[(0, int(lost[day] * h.DAY_US))])
+        return SimpleNamespace(
+            usable=True, gaps=[(h.midnight(day), h.midnight(day) + int(lost[day] * h.DAY_US))]
+        )
 
     monkeypatch.setattr(h, "_live_day", day_of)
     for day in lost:

@@ -16,6 +16,7 @@ import fcntl
 import json
 import logging
 import multiprocessing
+import os
 import signal
 import sys
 import time
@@ -125,8 +126,12 @@ class Tape:
     def seen(self) -> tuple[Quotes, Trades]:
         return Quotes(*self.quotes.columns()), Trades(*self.trades.columns())
 
-    def day(self) -> Day:
+    def day(self, until: int = 0) -> Day:
+        """All of it as `cut` wants it. A book silent before `until` has not changed: say so again."""
         q, t = self.seen()
+        if q.ts[-1] < until:
+            q = Quotes(*(np.append(x, x[-1]) for x in q))
+            q.ts[-1], q.recv[-1] = until, max(until, q.recv[-1])
         names = ("ts", "recv", "bid_px", "ask_px", "bid_sz", "ask_sz")
         quotes = pl.DataFrame(dict(zip(names, q)))
         return Day(quotes, pl.DataFrame(dict(zip(("ts", "recv", "side", "px", "sz"), t))), {}, True, [])
@@ -195,15 +200,25 @@ class Trader:
         self.since: int | None = None  # when unbroken data began
         self.heard = 0
         self.running: Running | None = None
-        self.ended: list[Running] = []
+        self.unsaved: list[Running] = []
+        self.ended: list[Running] = []  # waiting for what happens after them
         self.unscored: list[tuple[Running, int]] = []
-        self.lost = {}  # (day, coin, maker): dollars
+        self.lost = self._lost_before()  # (day, coin, maker): dollars
+
+    def _lost_before(self) -> dict[tuple[str, str, str], float]:
+        """Losses already on file, so that a restart does not lift the daily limit."""
+        path, lost = self.root / f"results-{self.name}.jsonl", {}
+        for r in map(json.loads, path.read_text().splitlines() if path.exists() else []):
+            key = str(_day(r["start"])), r["coin"], r["maker"]
+            lost[key] = lost.get(key, 0.0) + r.get("lost", 0.0)
+        return lost
 
     # --- messages ---
 
     def connected(self, recv_ns: int) -> None:
-        """After a break nothing is quoted until there is enough unbroken history again."""
-        self.since, self.running, self.ended, self.unscored = None, None, [], []
+        """After a break nothing is quoted until there is enough unbroken history again. Windows still
+        waiting for what comes after them have no result; those whose data is complete keep theirs."""
+        self.since, self.running, self.ended = None, None, []
         for t in self.tapes.values():
             t.resent = True
         self.writer.write(recv_ns, CONNECTED)
@@ -244,6 +259,7 @@ class Trader:
         n = (now - r.start) // SEC
         if n >= SECONDS:
             self.ended.append(r)
+            self.unsaved.append(r)
             self.running = None
             return self.snapshot(now)
         fresh = now - self.heard <= STALE_US
@@ -269,17 +285,20 @@ class Trader:
     def due(self, now: int):
         """The next small job, with its data taken before any later message can arrive: one finished
         window to save, or one training coin for the referee. Small, so that no decision waits."""
+        if self.unsaved:
+            return self._save, (self.unsaved.pop(0),)
         end = (SECONDS + AFTER) * SEC
         for r in self.ended:
             waiting = [c for c in ("BTC", *r.coins) if self.tapes[c].last_quote < r.start + end]
             if now > r.start + end and (not waiting or now > r.start + end + 100 * SEC):
                 self.ended.remove(r)
                 self.unscored += [(r, k) for k, c in enumerate(r.coins) if c in self.train]
-                return self._save, (r,)
+                break
         if not self.unscored:
             return None
         r, k = self.unscored.pop(0)
-        return self._score, (r, k, self.tapes[r.coins[k]].day(), self.tapes["BTC"].day())
+        own, btc = (self.tapes[c].day(r.start + end) for c in (r.coins[k], "BTC"))
+        return self._score, (r, k, own, btc)
 
     def _save(self, r: Running) -> None:
         folder = self.root / "decisions" / str(_day(r.start))
@@ -298,14 +317,16 @@ class Trader:
         coin = r.coins[k]
         found = cut(coin, own, btc, [r.start], NO_FUNDING)
         if not found:
+            log.warning("no result for %s at %s", coin, r.start)
             return
         w = replace(found[0], fill_delay=r.delays[k])
         for m, maker in enumerate(MAKERS):
             out = referee(w, r.tables[k, m].astype(float))
             price = out.dollars / max(out.fills + out.hedges, 1)
             key = str(_day(r.start)), coin, maker
-            self.lost[key] = self.lost.get(key, 0.0) - (out.profit - out.closing) * price / 1e4
-            row = {"start": r.start, "coin": coin, "maker": maker} | _short(out)
+            lost = (out.closing - out.profit) * price / 1e4
+            self.lost[key] = self.lost.get(key, 0.0) + lost
+            row = {"start": r.start, "coin": coin, "maker": maker, "lost": round(lost, 6)} | _short(out)
             with open(self.root / f"results-{self.name}.jsonl", "a") as f:
                 f.write(json.dumps(row) + "\n")
 
@@ -313,6 +334,12 @@ class Trader:
 def _short(r: Result) -> dict:
     kept = ("fills", "hedges", "requests", "profit", "closing", "end_inventory", "most_held")
     return {n: round(float(getattr(r, n)), 6) for n in kept}
+
+
+def _alive(path: Path, now: dict) -> None:
+    fresh = path.with_suffix(".part")
+    fresh.write_text(json.dumps(now))
+    os.replace(fresh, path)  # whoever reads it sees the old file or the new one, never half
 
 
 # --- the network ---
@@ -345,7 +372,7 @@ async def _tick(trader: Trader) -> None:
         if (job := trader.due(now)) is not None:
             await asyncio.to_thread(job[0], *job[1])
         alive = {"now": now, "trading": trader.running.coins if trader.running else []}
-        (trader.root / f"alive-{trader.name}.json").write_text(json.dumps(alive))
+        _alive(trader.root / f"alive-{trader.name}.json", alive)
         # after a stall the missed seconds stay unanswered, so nothing is quoted in them
         now = max(now + SEC, (time.time_ns() // 1000 // SEC) * SEC)
 

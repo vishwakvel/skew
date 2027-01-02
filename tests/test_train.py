@@ -159,12 +159,12 @@ def test_attack_training_seats_attackers_and_starts_from_a_saved_agent(monkeypat
 def test_attack_training_keeps_the_latest_sound_version(monkeypatch, tmp_path):
     """Its normal score may slip a little: the point is what it learned about attackers."""
     train.train(Plan(seed=1, **SMALL), tmp_path / "first.pt")
-    seen, scores = [], iter([10.0, 11.0, 10.9, 10.8, 10.7, 10.0])  # the last costs over 5%
+    seen, scores = [], iter([9.0, 10.0, 11.0, 10.9, 10.8, 10.7, 10.0])  # the last costs over 5%
     monkeypatch.setattr(
         train, "check", lambda a, *_: (seen.append(a.out.bias.detach().clone()), next(scores))[1]
     )
     plan = Plan(seed=2, attack_share=0.5, begin=str(tmp_path / "first.pt"), **SMALL)
-    assert torch.equal(train.train(plan, tmp_path / "second.pt").out.bias, seen[4])
+    assert torch.equal(train.train(plan, tmp_path / "second.pt").out.bias, seen[5])
 
 
 def test_the_recipe_trains_the_base_first_and_then_hardens_it(monkeypatch, tmp_path):
@@ -209,3 +209,11 @@ def test_training_against_saved_networks_runs_across_chunks(tmp_path):
     save(Agent(seed=5), tmp_path / "net.pt")
     plan = Plan(seed=2, attack_share=0.5, networks=(str(tmp_path / "net.pt"),), **SMALL)
     assert torch.isfinite(train.train(plan, tmp_path / "a.pt").out.weight).all()
+
+
+def test_attack_training_may_not_cost_more_than_its_limit_from_the_start(monkeypatch, tmp_path):
+    first = train.train(Plan(seed=1, **SMALL), tmp_path / "first.pt")
+    scores = iter([20.0, 17.0, 17.0, 16.5, 16.5, 16.2, 16.2])  # all sound, all over 5% below 20
+    monkeypatch.setattr(train, "check", lambda *_: next(scores))
+    plan = Plan(seed=2, attack_share=0.5, begin=str(tmp_path / "first.pt"), **(SMALL | {"critic_first": 0}))
+    assert torch.equal(train.train(plan, tmp_path / "second.pt").out.bias, first.out.bias)

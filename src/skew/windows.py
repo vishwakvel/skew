@@ -8,6 +8,7 @@ exchange time, because they decide fills whether or not we had heard of them.
 """
 
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -201,6 +202,9 @@ def cut(
 # --- finding windows in stored days ---
 
 
+RATES_A_DAY = 23  # hourly funding rates needed for a day to count
+
+
 def midnight(day: date) -> int:
     return int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp()) * SEC
 
@@ -218,9 +222,13 @@ def _live_day(coin: str, day: date, root: Path, reason: str | None = None) -> Da
     if not paths[2].exists():
         x = load_day(coin, day, "live", reason, root)
         base.mkdir(parents=True, exist_ok=True)
-        x.quotes.write_parquet(paths[0])
-        x.trades.write_parquet(paths[1])
-        paths[2].write_text(json.dumps({"dropped": x.dropped, "usable": x.usable, "gaps": x.gaps}))
+        # several processes may do this at once, so files appear whole, the json last
+        fresh = [p.with_name(f"{os.getpid()}-{p.name}.part") for p in paths]
+        x.quotes.write_parquet(fresh[0])
+        x.trades.write_parquet(fresh[1])
+        fresh[2].write_text(json.dumps({"dropped": x.dropped, "usable": x.usable, "gaps": x.gaps}))
+        for part, path in zip(fresh, paths):
+            part.replace(path)
         return x
     facts = json.loads(paths[2].read_text())
     gaps = [tuple(g) for g in facts["gaps"]]
@@ -261,7 +269,7 @@ def windows(
         starts = np.sort(rng.integers(begin + BEFORE * SEC, begin + DAY_US - (SECONDS + AFTER) * SEC, count))
     rates = funding_rates(coin, root)
     covered = (rates[:, 0] >= begin) & (rates[:, 0] < begin + DAY_US)
-    if covered.sum() < 23:
+    if covered.sum() < RATES_A_DAY:
         raise ValueError(f"funding rates for {coin} on {day} are missing: fetch them first")
     return cut(coin, x, btc, starts, rates, info_delay_us)
 
@@ -286,7 +294,7 @@ def fetch_funding(
         rows = {int(a): b for a, b in json.loads(path.read_text())} if path.exists() else {}
         for day in days:
             begin = midnight(day)
-            if any(begin <= a < begin + DAY_US for a in rows):
+            if sum(begin <= a < begin + DAY_US for a in rows) >= RATES_A_DAY:
                 continue
             ask = {"type": "fundingHistory", "coin": coin, "startTime": begin // 1000}
             ask["endTime"] = (begin + DAY_US) // 1000 - 1

@@ -136,7 +136,9 @@ def recorded(monkeypatch, root, missing):
     def day_of(coin, day, _):
         if day not in lost:
             raise ValueError(f"{day} is not over yet")
-        return SimpleNamespace(usable=True, gaps=[(0, int(lost[day] * h.DAY_US))])
+        return SimpleNamespace(
+            usable=True, gaps=[(h.midnight(day), h.midnight(day) + int(lost[day] * h.DAY_US))]
+        )
 
     monkeypatch.setattr(h, "_live_day", day_of)
     for day in lost:
@@ -194,3 +196,11 @@ def test_the_last_days_stay_shut_until_the_rules_are_locked(monkeypatch, tmp_pat
     with pytest.raises(PermissionError, match="changed"):
         h.check_open(days, tmp_path)
     assert json.loads((tmp_path / h.LOCK).read_text())["rules"]["volumes"] == list(h.VOLUMES)
+
+
+def test_an_outage_counts_once_and_only_inside_the_day():
+    begin, s = h.midnight(date(2026, 12, 30)), 1_000_000
+    gaps = [(begin - 4 * 3600 * s, begin + 60 * s), (begin + 1000 * s, begin + 1500 * s)]
+    gaps += [(begin + 1000 * s + 3, begin + 1500 * s + 5)]  # the same outage, from the other source
+    assert h.missing(gaps, date(2026, 12, 30)) == 560 * s + 5
+    assert h.missing([], date(2026, 12, 30)) == 0
